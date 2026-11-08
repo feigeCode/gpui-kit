@@ -41,6 +41,8 @@ impl InputModeKind for EditorMode {
         state.extras.range_decorations.clear();
         state.extras.inline_widgets.clear();
         state.extras.gutter_lanes.clear();
+        state.extras.gutter_decorations.clear();
+        state.extras.overview_ruler_decorations.clear();
     }
 
     fn editing_syntax_context(state: &InputBaseState<Self>, offset: usize) -> super::SyntaxContext {
@@ -58,6 +60,14 @@ impl InputModeKind for EditorMode {
             .range_decorations
             .adjust_for_edit(range, new_len);
         state.extras.inline_widgets.adjust_for_edit(range, new_len);
+        state
+            .extras
+            .gutter_decorations
+            .adjust_for_edit(range, new_len);
+        state
+            .extras
+            .overview_ruler_decorations
+            .adjust_for_edit(range, new_len);
     }
 
     fn document_did_change(state: &mut InputBaseState<Self>) {
@@ -264,6 +274,24 @@ impl crate::input::InputExtras for super::EditorExtras {
 
     fn inline_widgets(&self) -> Vec<super::InlineWidget> {
         self.inline_widgets.all()
+    }
+
+    fn gutter_decorations_width(&self) -> Option<gpui::Pixels> {
+        self.gutter_decorations
+            .has_collections()
+            .then_some(self.gutter_decorations_width)
+    }
+
+    fn gutter_decorations(&self, range: std::ops::Range<usize>) -> Vec<&super::GutterDecoration> {
+        self.gutter_decorations.intersecting(&[range])
+    }
+
+    fn overview_ruler_decorations(&self) -> Vec<&super::OverviewRulerDecoration> {
+        self.overview_ruler_decorations.iter().flatten().collect()
+    }
+
+    fn overview_ruler_revision(&self) -> u64 {
+        self.overview_ruler_decorations.revision()
     }
 
     fn semantic_token_styles(

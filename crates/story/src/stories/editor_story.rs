@@ -103,6 +103,8 @@ pub struct EditorStory {
     completions_state: Entity<EditorState>,
     _decorations: TextDecorationCollection,
     _range_decorations: RangeDecorationCollection,
+    _gutter_decorations: GutterDecorationCollection,
+    _overview_ruler_decorations: OverviewRulerDecorationCollection,
     active_tab: usize,
     readonly: bool,
     font_family: Option<SharedString>,
@@ -160,7 +162,7 @@ impl EditorStory {
             });
         }
 
-        let decoration_text = "Decoration styles\nColor highlights important text.\nItalic adds emphasis.\nUnderline marks a review range.";
+        let decoration_text = "Decoration styles\nColor highlights important text.\nItalic adds emphasis.\nUnderline marks review text.\n\nFill: marks a tracked range.\n\nFrame: outlines a tracked range.";
         let decorations_state = cx.new(|cx| {
             EditorState::new(window, cx)
                 .language("text")
@@ -171,10 +173,14 @@ impl EditorStory {
         let color_range = "Color";
         let italic_range = "Italic";
         let underline_range = "Underline";
+        let fill_range = "marks a tracked range.";
+        let frame_range = "outlines a tracked range.";
         let marker_start = decoration_text.find(marker).unwrap_or_default();
         let color_start = decoration_text.find(color_range).unwrap_or_default();
         let italic_start = decoration_text.find(italic_range).unwrap_or_default();
         let underline_start = decoration_text.find(underline_range).unwrap_or_default();
+        let fill_start = decoration_text.find(fill_range).unwrap_or_default();
+        let frame_start = decoration_text.find(frame_range).unwrap_or_default();
         let decorations = decorations_state.update(cx, |state, cx| {
             state.create_decorations_collection(
                 vec![
@@ -225,9 +231,48 @@ impl EditorStory {
         let range_decorations = decorations_state.update(cx, |state, cx| {
             state.create_range_decorations_collection(
                 vec![
-                    RangeDecoration::new(color_start..italic_start + italic_range.len())
+                    RangeDecoration::new(fill_start..fill_start + fill_range.len())
                         .with_style(RangeDecorationStyle::Fill),
-                    RangeDecoration::new(underline_start..decoration_text.len()),
+                    RangeDecoration::new(frame_start..frame_start + frame_range.len()),
+                ],
+                cx,
+            )
+        });
+
+        // Version-control marks: the Italic line modified, the Underline line
+        // added, and lines deleted before the Fill line. The gutter strip and the
+        // scrollbar track are separate owners of the same ranges.
+        let italic_line = italic_start..underline_start;
+        let underline_line =
+            underline_start..underline_start + "Underline marks review text.\n".len();
+        let deleted = fill_start - "Fill: ".len();
+        let style = &cx.theme().highlight_theme.style;
+        let (added, modified, removed) = (
+            style.status.created(cx),
+            style.status.modified(cx),
+            style.status.deleted(cx),
+        );
+        let gutter_decorations = decorations_state.update(cx, |state, cx| {
+            state.create_gutter_decorations_collection(
+                vec![
+                    GutterDecoration::new(italic_line.clone()).with_color(modified),
+                    GutterDecoration::new(underline_line.clone()).with_color(added),
+                    GutterDecoration::new(deleted..deleted).with_color(removed),
+                ],
+                cx,
+            )
+        });
+        let overview_ruler_decorations = decorations_state.update(cx, |state, cx| {
+            let mark = |range, color: gpui_kit::Hsla| {
+                OverviewRulerDecoration::new(range)
+                    .with_lane(OverviewRulerLane::Left)
+                    .with_color(color.opacity(0.6))
+            };
+            state.create_overview_ruler_decorations_collection(
+                vec![
+                    mark(italic_line, modified),
+                    mark(underline_line, added),
+                    mark(deleted..deleted, removed),
                 ],
                 cx,
             )
@@ -249,6 +294,8 @@ impl EditorStory {
             completions_state,
             _decorations: decorations,
             _range_decorations: range_decorations,
+            _gutter_decorations: gutter_decorations,
+            _overview_ruler_decorations: overview_ruler_decorations,
             active_tab: 0,
             readonly: false,
             font_family: None,

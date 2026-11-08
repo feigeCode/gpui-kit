@@ -32,8 +32,8 @@ use super::decorations::{
 };
 use super::lsp::{ContextMenuContent, HoverDefinition, InlineCompletion};
 use crate::input::{
-    HighlightStyleResolver, InputEdit, InputHighlighter, RangeDecoration, SyntaxContext,
-    TextDecoration,
+    GutterDecoration, HighlightStyleResolver, InputEdit, InputHighlighter, OverviewRulerDecoration,
+    RangeDecoration, SyntaxContext, TextDecoration,
 };
 use crate::input::{HoverPopoverState, Lsp};
 use gpui::Task;
@@ -104,6 +104,29 @@ pub trait InputExtras: Default + 'static {
     /// Non-document widgets painted at their tracked UTF-8 offsets, in owner order.
     fn inline_widgets(&self) -> Vec<InlineWidget> {
         Vec::new()
+    }
+
+    /// Return the gutter decoration strip width, or `None` when no gutter
+    /// collection exists.
+    fn gutter_decorations_width(&self) -> Option<gpui::Pixels> {
+        None
+    }
+
+    /// Return the gutter decorations that touch a UTF-8 byte range, in paint
+    /// order. An empty decoration touches the range when it lies inside it.
+    fn gutter_decorations(&self, _range: std::ops::Range<usize>) -> Vec<&GutterDecoration> {
+        Vec::new()
+    }
+
+    /// Return all overview ruler decorations in paint order.
+    fn overview_ruler_decorations(&self) -> Vec<&OverviewRulerDecoration> {
+        Vec::new()
+    }
+
+    /// A number that changes whenever an overview ruler collection is created,
+    /// replaced, extended, cleared or released.
+    fn overview_ruler_revision(&self) -> u64 {
+        0
     }
 
     /// Semantic-token styles for a visible range, when an LSP supplies them.
@@ -375,6 +398,9 @@ pub struct EditorExtras {
     pub(crate) lsp: Lsp,
     pub(crate) decorations: DecorationCollections,
     pub(crate) range_decorations: DecorationCollections<RangeDecoration>,
+    pub(crate) gutter_decorations: DecorationCollections<GutterDecoration>,
+    pub(crate) gutter_decorations_width: gpui::Pixels,
+    pub(crate) overview_ruler_decorations: DecorationCollections<OverviewRulerDecoration>,
     pub(crate) inline_completion: InlineCompletion,
     pub(crate) context_menu_content: ContextMenuContent,
     pub(crate) hover_popover: Option<HoverPopoverState>,
@@ -391,6 +417,9 @@ impl Default for EditorExtras {
             lsp: Lsp::default(),
             decorations: DecorationCollections::default(),
             range_decorations: DecorationCollections::default(),
+            gutter_decorations: DecorationCollections::default(),
+            gutter_decorations_width: gpui::px(3.),
+            overview_ruler_decorations: DecorationCollections::default(),
             inline_completion: InlineCompletion::default(),
             context_menu_content: ContextMenuContent::default(),
             hover_popover: None,
