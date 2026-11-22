@@ -14,21 +14,40 @@ actions!(settings_test, [Dismiss]);
 struct SettingsHost {
     pages: Vec<SettingPage>,
     state: Option<Entity<SettingsState>>,
+    /// The host owns the state, like an app panel that keeps it across a tab
+    /// switch, instead of leaving it in the window.
+    owns_state: bool,
+    /// Whether the settings view is mounted; the window drops the element state
+    /// of an unmounted view.
+    mounted: bool,
     /// Escape presses that reached the host, like an enclosing dialog's.
     dismissed: usize,
 }
 
 impl Render for SettingsHost {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let settings = Settings::new("search-test")
-            .pages(self.pages.clone())
-            .default_selected_index(SelectIndex {
-                page_ix: 1,
-                group_ix: None,
-            })
-            .render(window, cx)
-            .into_any_element();
-        self.state = Some(window.use_keyed_state("search-test", cx, |_, _| unreachable!()));
+        let settings = if self.mounted {
+            let settings = Settings::new("search-test")
+                .pages(self.pages.clone())
+                .default_selected_index(SelectIndex {
+                    page_ix: 1,
+                    group_ix: None,
+                });
+            match self.owns_state.then(|| self.state.clone()).flatten() {
+                Some(state) => settings
+                    .with_state(state)
+                    .render(window, cx)
+                    .into_any_element(),
+                None => {
+                    let settings = settings.render(window, cx).into_any_element();
+                    self.state =
+                        Some(window.use_keyed_state("search-test", cx, |_, _| unreachable!()));
+                    settings
+                }
+            }
+        } else {
+            div().into_any_element()
+        };
         div()
             .size_full()
             .key_context("SettingsHost")
@@ -58,6 +77,15 @@ fn item_with_height(keyword: &'static str, height: f32) -> SettingItem {
 }
 
 fn setup(cx: &mut TestAppContext) -> (Entity<SettingsHost>, &mut VisualTestContext) {
+    open_settings(cx, false)
+}
+
+/// Opens the fixture settings, either leaving the state to the window or
+/// creating it up front for a host that keeps it.
+fn open_settings(
+    cx: &mut TestAppContext,
+    owns_state: bool,
+) -> (Entity<SettingsHost>, &mut VisualTestContext) {
     cx.update(|cx| {
         crate::init(cx);
         crate::Theme::global_mut(cx).font_size = px(16.);
@@ -78,9 +106,23 @@ fn setup(cx: &mut TestAppContext) -> (Entity<SettingsHost>, &mut VisualTestConte
     ];
     let mut host = None;
     let (_, cx) = cx.add_window_view(|window, cx| {
+        let state = owns_state.then(|| {
+            cx.new(|cx| {
+                SettingsState::new(
+                    window,
+                    cx,
+                    SelectIndex {
+                        page_ix: 1,
+                        group_ix: None,
+                    },
+                )
+            })
+        });
         let view = cx.new(|_| SettingsHost {
             pages,
-            state: None,
+            state,
+            owns_state,
+            mounted: true,
             dismissed: 0,
         });
         host = Some(view.clone());
@@ -491,4 +533,98 @@ fn selecting_a_group_from_another_page_scrolls_to_it(cx: &mut TestAppContext) {
     select(1, Some(2), cx);
     let target = cx.debug_bounds("setting-1-2-1").unwrap();
     assert!(target.top() >= px(0.) && target.bottom() <= px(700.));
+}
+
+fn scroll_by(delta: f32, cx: &mut VisualTestContext) {
+    cx.simulate_event(ScrollEvent {
+        position: point(px(600.), px(400.)),
+        delta: ScrollDelta::Pixels(point(px(0.), px(delta))),
+        ..Default::default()
+    });
+    draw(cx);
+}
+
+fn select_page(host: &Entity<SettingsHost>, page_ix: usize, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        let state = host.read(cx).state.clone().unwrap();
+        state.update(cx, |state, cx| {
+            state.selected_index = SelectIndex {
+                page_ix,
+                group_ix: None,
+            };
+            state.deferred_scroll_group_ix = None;
+            cx.notify();
+        });
+    });
+    draw(cx);
+}
+
+fn set_mounted(host: &Entity<SettingsHost>, mounted: bool, cx: &mut VisualTestContext) {
+    cx.update(|_, cx| {
+        host.update(cx, |host, cx| {
+            host.mounted = mounted;
+            cx.notify();
+        });
+    });
+    draw(cx);
+}
+
+/// Leaves Appearance scrolled past its first group, so that the page would show
+/// the top without its scroll position. Returns the bounds to compare against.
+fn scroll_appearance(
+    host: &Entity<SettingsHost>,
+    cx: &mut VisualTestContext,
+) -> gpui::Bounds<gpui::Pixels> {
+    cx.update(|_, cx| {
+        host.update(cx, |host, cx| {
+            host.pages[1].groups[1].items = vec![item_with_height("theme colors", 900.)];
+            cx.notify();
+        });
+    });
+    draw(cx);
+    scroll_by(-200., cx);
+    assert_eq!(selection(host, cx), (1, Some(1)));
+    cx.debug_bounds("setting-1-1-0").unwrap()
+}
+
+#[gpui::test]
+fn switching_pages_restores_the_scroll_position(cx: &mut TestAppContext) {
+    let (host, cx) = setup(cx);
+    let before = scroll_appearance(&host, cx);
+
+    // Leaving the page drops the list state the window held for it.
+    select_page(&host, 2, cx);
+    assert_eq!(selection(&host, cx), (2, None));
+    assert!(cx.debug_bounds("setting-1-1-0").is_none());
+
+    // Coming back keeps both the scroll position and the marked group.
+    select_page(&host, 1, cx);
+    assert_eq!(selection(&host, cx), (1, Some(1)));
+    let after = cx.debug_bounds("setting-1-1-0").unwrap();
+    assert!(
+        (after.top() - before.top()).abs() < px(1.),
+        "the page must come back where it was left: {after:?} != {before:?}"
+    );
+}
+
+#[gpui::test]
+fn an_app_owned_state_survives_a_remount(cx: &mut TestAppContext) {
+    let (host, cx) = open_settings(cx, true);
+    let before = scroll_appearance(&host, cx);
+    select_page(&host, 2, cx);
+
+    // Unmounting the settings drops every element state the window held for it,
+    // as switching the enclosing tab away does.
+    set_mounted(&host, false, cx);
+    assert!(cx.debug_bounds("setting-1-1-0").is_none());
+    set_mounted(&host, true, cx);
+
+    // The state the host owns keeps the page and the scroll position of it.
+    assert_eq!(selection(&host, cx), (2, None));
+    select_page(&host, 1, cx);
+    let after = cx.debug_bounds("setting-1-1-0").unwrap();
+    assert!(
+        (after.top() - before.top()).abs() < px(1.),
+        "the remounted page must come back where it was left: {after:?} != {before:?}"
+    );
 }

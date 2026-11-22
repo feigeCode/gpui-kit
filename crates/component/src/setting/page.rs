@@ -170,15 +170,22 @@ impl SettingPage {
             .collect::<Vec<_>>();
         let groups_count = groups.len();
 
+        // The page's list lives in the window and is dropped as soon as the page
+        // is not rendered. Detect that rebuild so the position the user left can
+        // be restored below.
+        let mut rebuilt = false;
         let page_state = window.use_keyed_state(
             SharedString::from(format!("list-state:{}", ix)),
             cx,
-            |_, _| PageState {
-                list: ListState::new(groups_count, ListAlignment::Top, px(100.)),
-                query: query.clone(),
-                groups: group_indices.to_vec(),
-                scroll_top: ListOffset::default(),
-                scrolled_programmatically: false,
+            |_, _| {
+                rebuilt = true;
+                PageState {
+                    list: ListState::new(groups_count, ListAlignment::Top, px(100.)),
+                    query: query.clone(),
+                    groups: group_indices.to_vec(),
+                    scroll_top: ListOffset::default(),
+                    scrolled_programmatically: false,
+                }
             },
         );
         let changed =
@@ -201,6 +208,15 @@ impl SettingPage {
         if deferred_scroll_group_ix.is_some() {
             state.update(cx, |state, _| state.deferred_scroll_group_ix = None);
         }
+        // A rebuilt page starts where the user left it, unless the content it
+        // was left on no longer matches.
+        let restored = if rebuilt && !changed {
+            state
+                .read(cx)
+                .saved_scroll(ix, query.as_ref(), group_indices)
+        } else {
+            None
+        };
         if let Some(group_ix) = scroll_group_ix
             && let Some(visible_ix) = group_indices.iter().position(|&ix| ix == group_ix)
         {
@@ -210,11 +226,18 @@ impl SettingPage {
                 item_ix: visible_ix,
                 offset_in_item: px(0.),
             });
+        } else if let Some((offset, group_ix)) = restored {
+            list_state.scroll_to(offset);
+            // The sidebar was already rendered for this frame.
+            if state.read(cx).selected_index.group_ix != group_ix {
+                state.update(cx, |state, _| state.selected_index.group_ix = group_ix);
+                window.refresh();
+            }
         }
 
         // Follow the scroll position in the sidebar, like a table of contents.
         let scroll_top = list_state.logical_scroll_top();
-        let programmatic = changed || scroll_group_ix.is_some();
+        let programmatic = changed || scroll_group_ix.is_some() || restored.is_some();
         let scrolled = !programmatic
             && !page_state.read(cx).scrolled_programmatically
             && page_state.read(cx).scroll_top != scroll_top;
@@ -236,6 +259,17 @@ impl SettingPage {
                 window.refresh();
             }
         }
+
+        let selected_group_ix = state.read(cx).selected_index.group_ix;
+        state.update(cx, |state, _| {
+            state.save_scroll(
+                ix,
+                query.clone(),
+                group_indices,
+                selected_group_ix,
+                scroll_top,
+            )
+        });
 
         v_flex()
             .id(ix)

@@ -12,8 +12,8 @@ use crate::{
 };
 use gpui::{
     App, AppContext as _, Axis, ElementId, Entity, InteractiveElement as _, IntoElement,
-    ParentElement as _, Pixels, RenderOnce, StyleRefinement, Styled, Window, container_query, div,
-    prelude::FluentBuilder as _, px, relative,
+    ListOffset, ParentElement as _, Pixels, RenderOnce, SharedString, StyleRefinement, Styled,
+    Window, container_query, div, prelude::FluentBuilder as _, px, relative,
 };
 use rust_i18n::t;
 
@@ -42,6 +42,7 @@ pub struct Settings {
     sidebar_style: StyleRefinement,
     default_selected_index: SelectIndex,
     header_style: StyleRefinement,
+    state: Option<Entity<SettingsState>>,
 }
 
 impl Settings {
@@ -57,7 +58,21 @@ impl Settings {
             sidebar_style: StyleRefinement::default(),
             default_selected_index: SelectIndex::default(),
             header_style: StyleRefinement::default(),
+            state: None,
         }
+    }
+
+    /// Use an app-owned state instead of the window's element state.
+    ///
+    /// The window only keeps element state while the element is rendered: a
+    /// settings view that is unmounted (a tab switch, for example) would
+    /// otherwise come back with its default page and scrolled to the top. A
+    /// caller that outlives the rendered element can own a [`SettingsState`]
+    /// and pass it here; the selection, the search query, and the scroll
+    /// position of every page then survive the remount.
+    pub fn with_state(mut self, state: Entity<SettingsState>) -> Self {
+        self.state = Some(state);
+        self
     }
 
     /// Set the width of the sidebar, default is `250px`.
@@ -301,11 +316,89 @@ impl SettingsFilter {
     }
 }
 
-pub(super) struct SettingsState {
+/// The state shared by every frame of a [`Settings`].
+///
+/// [`Settings`] keeps this state in the window by default. Callers that render
+/// the settings view inside a view which is unmounted and mounted again — a
+/// tab, for instance — should own the state and pass it to
+/// [`Settings::with_state`] so the selection and the scroll positions survive.
+pub struct SettingsState {
     pub(super) selected_index: SelectIndex,
     /// If set, defer scrolling to this group index after rendering.
     pub(super) deferred_scroll_group_ix: Option<usize>,
     pub(super) search_input: Entity<InputState>,
+    /// The scroll position the user left each page at.
+    page_scroll: Vec<Option<PageScroll>>,
+}
+
+/// The scroll position of one page, remembered together with the content it
+/// belongs to, so a stale position is never restored on a filtered list.
+struct PageScroll {
+    query: SharedString,
+    groups: Vec<usize>,
+    /// The group the sidebar marks for this position.
+    group_ix: Option<usize>,
+    offset: ListOffset,
+}
+
+impl SettingsState {
+    /// Create the state with the initial selection and an empty search query.
+    pub fn new(window: &mut Window, cx: &mut App, default_selected_index: SelectIndex) -> Self {
+        let search_input = cx.new(|cx| {
+            InputState::new(window, cx)
+                .placeholder(t!("Settings.search_placeholder"))
+                .default_value("")
+        });
+
+        Self {
+            search_input,
+            selected_index: default_selected_index,
+            deferred_scroll_group_ix: None,
+            page_scroll: Vec::new(),
+        }
+    }
+
+    /// The position to restore for `page_ix`, if the page still shows the
+    /// content the user scrolled.
+    pub(super) fn saved_scroll(
+        &self,
+        page_ix: usize,
+        query: &str,
+        groups: &[usize],
+    ) -> Option<(ListOffset, Option<usize>)> {
+        let saved = self.page_scroll.get(page_ix)?.as_ref()?;
+        (saved.query.as_ref() == query && saved.groups == groups)
+            .then_some((saved.offset, saved.group_ix))
+    }
+
+    /// Remember where the user left `page_ix`.
+    pub(super) fn save_scroll(
+        &mut self,
+        page_ix: usize,
+        query: SharedString,
+        groups: &[usize],
+        group_ix: Option<usize>,
+        offset: ListOffset,
+    ) {
+        if self.page_scroll.len() <= page_ix {
+            self.page_scroll.resize_with(page_ix + 1, || None);
+        }
+        let unchanged = matches!(
+            &self.page_scroll[page_ix],
+            Some(saved) if saved.offset == offset
+                && saved.group_ix == group_ix
+                && saved.query == query
+                && saved.groups == groups
+        );
+        if !unchanged {
+            self.page_scroll[page_ix] = Some(PageScroll {
+                query,
+                groups: groups.to_vec(),
+                group_ix,
+                offset,
+            });
+        }
+    }
 }
 
 /// Options for rendering setting item.
@@ -419,19 +512,12 @@ pub struct SelectIndex {
 
 impl RenderOnce for Settings {
     fn render(self, window: &mut Window, cx: &mut App) -> impl IntoElement {
-        let state = window.use_keyed_state(self.id.clone(), cx, |window, cx| {
-            let search_input = cx.new(|cx| {
-                InputState::new(window, cx)
-                    .placeholder(t!("Settings.search_placeholder"))
-                    .default_value("")
-            });
-
-            SettingsState {
-                search_input,
-                selected_index: self.default_selected_index,
-                deferred_scroll_group_ix: None,
-            }
-        });
+        let state = match self.state.clone() {
+            Some(state) => state,
+            None => window.use_keyed_state(self.id.clone(), cx, |window, cx| {
+                SettingsState::new(window, cx, self.default_selected_index)
+            }),
+        };
 
         // The placeholder is localized when the state is created, and rebuilding
         // the state would lose the selected page, so follow a runtime locale
