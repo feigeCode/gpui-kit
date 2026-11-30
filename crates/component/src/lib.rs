@@ -61,6 +61,7 @@ pub mod kbd;
 pub mod label;
 pub mod link;
 pub mod list;
+pub mod live_region;
 pub mod marker;
 pub mod menu;
 pub mod message;
@@ -123,7 +124,7 @@ pub use theme::*;
 pub use time::{calendar, date_picker, time_field};
 pub use title_bar::*;
 pub use virtual_list::{VirtualList, VirtualListScrollHandle, h_virtual_list, v_virtual_list};
-pub use window_border::{WindowBorder, window_border, window_paddings};
+pub use window_border::{WindowBorder, window_border, window_corner_radii, window_paddings};
 pub use window_ext::WindowExt;
 
 rust_i18n::i18n!("locales", fallback = "en");

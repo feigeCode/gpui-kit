@@ -62,6 +62,20 @@ let editor = cx.new(|cx| {
 Editor::new(&editor)
 ```
 
+## Text origin geometry
+
+`EditorState::text_origin_offset(&self) -> Option<Pixels>` reads the horizontal
+offset from the content area's left edge to unscrolled, left-aligned source text.
+It includes the gap and any line-number, folding, and decoration lanes, but
+excludes input-frame padding, scrolling, and alignment. Add frame padding
+separately when aligning a static source view with an editor.
+
+The value comes from the most recent layout, so it is `None` before first
+layout. Lay out the editor before aligning its replacement, and render again
+after changing gutter settings or typography. Do not substitute a fixed default
+for an editor that has not been laid out. Use `range_to_bounds` for the actual
+screen position of visible text, including scrolling and alignment.
+
 ## Whitespace and decorations
 
 ```rust
@@ -92,6 +106,27 @@ the line numbers. Use `create_overview_ruler_decorations_collection` to mark lin
 on the vertical scrollbar track. Monaco calls this track the overview ruler. These
 collections keep empty ranges, which mark line boundaries. See
 [Gutter and overview ruler decorations](../../component/editor.md#gutter-and-overview-ruler-decorations).
+
+`create_line_decorations_collection` attaches a `LineDecorationProvider`, which is
+asked for whole-row backgrounds and gutter icons on every frame. Base paints both
+itself: a gutter icon is the SVG asset at its path, in its color, in a square sized
+from the line height. A provider that returns `true` from `has_gutter_icons` gets
+the gutter's column of icons, `GutterColumn::Icons`, while line numbers are shown.
+See [Line decorations](../../component/editor.md#line-decorations).
+
+`set_spacer_provider` attaches a `SpacerProvider`, which is asked for blank rows to
+stand above or below lines when the rows move. Base lays the rows out and paints their
+optional backgrounds. See [Spacers](../../component/editor.md#spacers).
+
+## Display map
+
+`EditorState::display_map()` returns a read-only `&DisplayMap` for custom coordinate
+queries across the whole prepared buffer. The editor owns updates; use
+`DisplayMap::version()` to invalidate cached mappings after edits, rewrapping, or
+fold changes. Import `DisplayMap`, `BufferPoint`, and `DisplayPoint` from
+`gpui_kit::base::input`. See the [Editor](../../component/editor.md#line-decorations)
+for query examples, layout timing, and the distinction between text projection
+and painted geometry with inline completion ghost lines.
 
 ## Highlighting and language features
 

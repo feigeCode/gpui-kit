@@ -142,6 +142,17 @@ fn scrollbar_motion(mode: ScrollbarMode) -> gpui_base::ScrollbarMotion {
         })
 }
 
+/// Windows reveals auto-hidden scrollbars on hover and otherwise always shows
+/// them; macOS reveals auto-hidden ones only while scrolling.
+fn system_scrollbar_mode(auto_hide: bool, is_windows: bool) -> ScrollbarMode {
+    match (auto_hide, is_windows) {
+        (true, true) => ScrollbarMode::Hover,
+        (true, false) => ScrollbarMode::Scrolling,
+        (false, true) => ScrollbarMode::Always,
+        (false, false) => ScrollbarMode::Hover,
+    }
+}
+
 /// The global theme configuration.
 ///
 /// Construct with [`Theme::default`] and assign fields; new fields may be
@@ -189,6 +200,8 @@ pub struct Theme {
     pub radius: Pixels,
     /// Radius for the large elements, e.g.: Dialog, Notification border radius.
     pub radius_lg: Pixels,
+    /// Corner radius of client-decorated windows, default 0 (square).
+    pub window_radius: Pixels,
     pub shadow: bool,
     /// Whether focused controls draw a ring outside their border, default true.
     ///
@@ -334,7 +347,18 @@ impl Theme {
         let fonts_changed =
             (&theme.font_family, &theme.mono_font_family) != (&fonts_before.0, &fonts_before.1);
         if mode_changed || reload_mode || fonts_changed {
-            system_font::resolve_default_font(cx);
+            // Probed once the current update is done, so an app that names its
+            // own UI font right after `init` is never probed: GPUI logs a
+            // warning resolving `.SystemUIFont` where its platform font is not
+            // installed (#4125).
+            cx.defer(|cx| {
+                let before = Theme::global(cx).font_family.clone();
+                system_font::resolve_default_font(cx);
+                if Theme::global(cx).font_family != before {
+                    Self::sync_base(cx);
+                    cx.refresh_windows();
+                }
+            });
             mono_font::resolve_default_mono_font(cx);
         }
         Self::sync_base(cx);
@@ -371,11 +395,10 @@ impl Theme {
 
     /// Sync the Scrollbar showing behavior with the system
     pub fn sync_scrollbar_appearance(cx: &mut App) {
-        let mode = if cx.should_auto_hide_scrollbars() {
-            ScrollbarMode::Scrolling
-        } else {
-            ScrollbarMode::Hover
-        };
+        let mode = system_scrollbar_mode(
+            cx.should_auto_hide_scrollbars(),
+            cfg!(target_os = "windows"),
+        );
         Self::set_scrollbar_mode(mode, cx);
     }
 
@@ -684,7 +707,7 @@ impl Theme {
 mod semantic_token_tests {
     use gpui::{Hsla, IsZero as _, px};
 
-    use super::{RADIUS_FULL, Theme};
+    use super::{RADIUS_FULL, ScrollbarMode, Theme, system_scrollbar_mode};
 
     #[test]
     fn semantic_colors_are_a_live_projection_of_legacy_fields() {
@@ -757,6 +780,14 @@ mod semantic_token_tests {
     }
 
     #[test]
+    fn system_scrollbar_mode_follows_the_platform_convention() {
+        assert_eq!(system_scrollbar_mode(true, true), ScrollbarMode::Hover);
+        assert_eq!(system_scrollbar_mode(false, true), ScrollbarMode::Always);
+        assert_eq!(system_scrollbar_mode(true, false), ScrollbarMode::Scrolling);
+        assert_eq!(system_scrollbar_mode(false, false), ScrollbarMode::Hover);
+    }
+
+    #[test]
     fn disabled_legacy_shadows_project_to_empty_elevations() {
         let mut theme = Theme::default();
         theme.shadow = false;
@@ -779,6 +810,7 @@ impl From<&ThemeColor> for Theme {
             mono_font_size: px(13.),
             radius: px(6.),
             radius_lg: px(8.),
+            window_radius: px(0.),
             shadow: true,
             focus_ring: true,
             scrollbar_mode: ScrollbarMode::default(),
@@ -851,6 +883,19 @@ mod update_tests {
             from,
             linear_gradient(135., linear_color_stop(from, 0.), linear_color_stop(to, 1.)),
         )
+    }
+
+    /// The UI font probe waits until the update that ran `init` is done, so
+    /// an app that names its own family right after `init` keeps it and is
+    /// never probed for `.SystemUIFont` (#4125).
+    #[gpui::test]
+    fn an_app_font_named_after_init_is_not_probed(cx: &mut TestAppContext) {
+        cx.update(|cx| {
+            init(cx);
+            assert_eq!(Theme::global(cx).font_family, ".SystemUIFont");
+            Theme::global_mut(cx).font_family = "Noto Sans".into();
+        });
+        cx.update(|cx| assert_eq!(Theme::global(cx).font_family, "Noto Sans"));
     }
 
     /// A color edited on `colors` reaches the token the components paint

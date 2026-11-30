@@ -104,13 +104,7 @@
 //! author can still see the sentence.
 
 use std::{
-    cell::Cell,
-    collections::BTreeMap,
-    fmt,
-    fmt::Write as _,
-    future::Future,
-    pin::Pin,
-    rc::Rc,
+    cell::Cell, collections::BTreeMap, fmt, fmt::Write as _, future::Future, pin::Pin, rc::Rc,
     sync::Arc,
 };
 

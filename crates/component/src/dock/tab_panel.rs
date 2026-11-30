@@ -16,9 +16,10 @@ use gpui::{
     Anchor, AnyElement, AnyView, App, AppContext as _, Context, Div, Empty,
     InteractiveElement as _, IntoElement, ParentElement as _, Render, ScrollHandle, SharedString,
     Stateful, StatefulInteractiveElement as _, StyleRefinement, Styled as _, Window, div,
-    prelude::FluentBuilder as _, px,
+    prelude::FluentBuilder as _, px, rems,
 };
 use gpui_base::{
+    LogicalStyledExt as _,
     dock::{
         AnyDrag, DockPlacement, DragPanel, DropIndicator, NodeId, PaneNode, PaneRef, PanelId,
         TabGroupContext, TabGroupRenderer,
@@ -250,7 +251,11 @@ impl TabGroupSkin {
         }
 
         let is_open = area.is_dock_open(placement);
-        let icon = match (placement, is_open) {
+        // The icon shows the physical side the dock sits on.
+        let icon = match (
+            placement.physical(gpui_base::LayoutDirection::global(cx)),
+            is_open,
+        ) {
             (DockPlacement::Left, true) => IconName::PanelLeft,
             (DockPlacement::Left, false) => IconName::PanelLeftOpen,
             (DockPlacement::Right, true) => IconName::PanelRight,
@@ -384,13 +389,15 @@ impl TabGroupSkin {
         let drag = tab_drag(group, ix, cx);
 
         h_flex()
+            .id("tab-title")
+            .flex_row_dir(cx)
             .justify_between()
             .h(px(30.))
             .py_2()
-            .pl_3()
-            .pr_2()
-            .when(left_button.is_some(), |this| this.pl_2())
-            .when(right_button.is_some(), |this| this.pr_2())
+            .ps(rems(0.75), cx)
+            .pe(rems(0.5), cx)
+            .when(left_button.is_some(), |this| this.ps(rems(0.5), cx))
+            .when(right_button.is_some(), |this| this.pe(rems(0.5), cx))
             .when_some(title_style, |this, style| {
                 this.bg(style.background).text_color(style.foreground)
             })
@@ -398,7 +405,7 @@ impl TabGroupSkin {
                 this.child(
                     h_flex()
                         .flex_shrink_0()
-                        .mr_1()
+                        .me(rems(0.25), cx)
                         .gap_1()
                         .children(left_button)
                         .children(bottom_button),
@@ -431,11 +438,30 @@ impl TabGroupSkin {
             .child(
                 h_flex()
                     .flex_shrink_0()
-                    .ml_1()
+                    .ms(rems(0.25), cx)
                     .gap_1()
                     .child(self.render_toolbar(group, window, cx))
                     .children(right_button),
             )
+            // The title row stands in for the tab strip, so a tab dropped on
+            // it joins the group, as it would on the group's content. Its own
+            // panel dropped back is ignored by base.
+            .when(group.is_droppable(), |this| {
+                this.drag_over::<DragPanel>(|this, _, _, cx| this.bg(cx.theme().tokens.drop_target))
+                    .on_drop({
+                        let group = group.clone();
+                        move |drag: &DragPanel, window, cx| {
+                            group.drop_panel(drag.clone(), None, true, window, cx);
+                        }
+                    })
+                    .drag_over::<AnyDrag>(|this, _, _, cx| this.bg(cx.theme().tokens.drop_target))
+                    .on_drop({
+                        let group = group.clone();
+                        move |item: &AnyDrag, window, cx| {
+                            group.drop_item(item.clone(), None, window, cx);
+                        }
+                    })
+            })
             .into_any_element()
     }
 
@@ -486,9 +512,9 @@ impl TabGroupSkin {
                     h_flex()
                         .items_center()
                         .top_0()
-                        // Right -1 for avoid border overlap with the first tab
-                        .right(-px(1.))
-                        .border_r_1()
+                        // Overlap the first tab by 1px so their borders don't double up.
+                        .inset_e(-px(1.), cx)
+                        .border_e(px(1.), cx)
                         .border_b_1()
                         .h_full()
                         .border_color(cx.theme().border)
@@ -545,8 +571,8 @@ impl TabGroupSkin {
                                             // Offset the label's own 12px right
                                             // padding and the tab's 4px gap so the
                                             // text-to-icon distance is also 12px.
-                                            .ml(-px(8.))
-                                            .mr_2()
+                                            .ms(-px(8.), cx)
+                                            .me(rems(0.5), cx)
                                             .tab_stop(false)
                                             .debug_selector(|| CLOSE_BUTTON_SELECTOR.to_string())
                                             .on_click({
@@ -608,9 +634,9 @@ impl TabGroupSkin {
                                 })
                                 .when(droppable, |this| {
                                     this.drag_over::<DragPanel>(|this, _, _, cx| {
-                                        this.rounded_l_none()
-                                            .border_l_2()
-                                            .border_r_0()
+                                        this.rounded_s(px(0.), cx)
+                                            .border_s(px(2.), cx)
+                                            .border_e(px(0.), cx)
                                             .border_color(cx.theme().drag_border)
                                     })
                                     .on_drop({
@@ -626,9 +652,9 @@ impl TabGroupSkin {
                                         }
                                     })
                                     .drag_over::<AnyDrag>(|this, _, _, cx| {
-                                        this.rounded_l_none()
-                                            .border_l_2()
-                                            .border_r_0()
+                                        this.rounded_s(px(0.), cx)
+                                            .border_s(px(2.), cx)
+                                            .border_e(px(0.), cx)
                                             .border_color(cx.theme().drag_border)
                                     })
                                     .on_drop({
@@ -680,8 +706,8 @@ impl TabGroupSkin {
                     h_flex()
                         .items_center()
                         .top_0()
-                        .right_0()
-                        .border_l_1()
+                        .inset_e(px(0.), cx)
+                        .border_s(px(1.), cx)
                         .border_b_1()
                         .h_full()
                         .border_color(cx.theme().border)
@@ -2030,6 +2056,117 @@ mod tests {
         assert!(
             cx.debug_bounds(CLOSE_BUTTON_SELECTOR).is_none(),
             "a collapsed group must not offer a close button"
+        );
+    }
+
+    /// #4197: a group showing one panel draws a title row instead of a tab
+    /// strip, and that row has to take a dropped tab like the strip does.
+    #[gpui::test]
+    fn a_tab_dropped_on_a_one_panel_title_row_joins_that_group(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+
+        let (left, right) = cx.update(|window, cx| {
+            let left = panel_handle(Probe::new(cx));
+            let right = panel_handle(Probe::new(cx));
+            let ids = (left.panel_id(cx), right.panel_id(cx));
+            let layout = DockLayout::h_split()
+                .child(DockLayout::tabs().panel_view(left, cx), None)
+                .child(DockLayout::tabs().panel_view(right, cx), None);
+            area.update(cx, |area, cx| area.set_center(layout, window, cx));
+            ids
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let group_of = |cx: &mut VisualTestContext, panel| {
+            cx.update(|_, cx| {
+                area.read(cx)
+                    .layout(DockPlacement::Center)
+                    .and_then(|tree| tree.find_panel_node(panel))
+            })
+        };
+        assert_ne!(group_of(cx, left), group_of(cx, right));
+
+        // Each half is 400px wide; the title rows are the top 30px. Grab the
+        // left title near its start and release on the right title, clear of
+        // its toolbar.
+        let from = gpui::point(px(40.), px(15.));
+        let to = gpui::point(px(460.), px(15.));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            gpui::point(px(60.), px(15.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+
+        assert_eq!(
+            group_of(cx, left),
+            group_of(cx, right),
+            "the dragged panel joins the group whose title row it was dropped on"
+        );
+    }
+
+    #[gpui::test]
+    fn a_tab_dropped_on_the_empty_part_of_a_tab_strip_joins_that_group(cx: &mut TestAppContext) {
+        cx.update(|cx| crate::init(cx));
+        let (area, cx) = cx.add_window_view(|window, cx| {
+            DockArea::new("skin", None, window, cx).with_renderer(DockSkin::new(cx))
+        });
+        cx.simulate_resize(gpui::size(px(800.), px(600.)));
+
+        let (left, right) = cx.update(|window, cx| {
+            let left = panel_handle(Probe::new(cx));
+            let left_2 = panel_handle(Probe::new(cx));
+            let right = panel_handle(Probe::new(cx));
+            let ids = (left.panel_id(cx), right.panel_id(cx));
+            let layout = DockLayout::h_split()
+                .child(
+                    DockLayout::tabs()
+                        .panel_view(left, cx)
+                        .panel_view(left_2, cx),
+                    None,
+                )
+                .child(DockLayout::tabs().panel_view(right, cx), None);
+            area.update(cx, |area, cx| area.set_center(layout, window, cx));
+            ids
+        });
+        cx.run_until_parked();
+        cx.update(|window, cx| crate::test_redraw(window, cx));
+
+        let group_of = |cx: &mut VisualTestContext, panel| {
+            cx.update(|_, cx| {
+                area.read(cx)
+                    .layout(DockPlacement::Center)
+                    .and_then(|tree| tree.find_panel_node(panel))
+            })
+        };
+        assert_ne!(group_of(cx, left), group_of(cx, right));
+
+        // Grab the right group's one-panel title and release on the left
+        // strip past its two tabs, clear of its toolbar.
+        let from = gpui::point(px(440.), px(15.));
+        let to = gpui::point(px(300.), px(15.));
+        cx.simulate_mouse_down(from, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_move(
+            gpui::point(px(420.), px(15.)),
+            MouseButton::Left,
+            Modifiers::none(),
+        );
+        cx.simulate_mouse_move(to, MouseButton::Left, Modifiers::none());
+        cx.simulate_mouse_up(to, MouseButton::Left, Modifiers::none());
+        cx.run_until_parked();
+
+        assert_eq!(
+            group_of(cx, left),
+            group_of(cx, right),
+            "the dragged panel joins the group whose empty strip it was dropped on"
         );
     }
 }

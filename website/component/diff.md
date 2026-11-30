@@ -22,7 +22,8 @@ use gpui_kit::*;
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffChangeIndicator, DiffConflictResolution, DiffDecoration, DiffFile,
     DiffGutterMarker, DiffHoverHighlight, DiffHunkSeparator, DiffInlineUnit, DiffLinePosition,
-    DiffLineRange, DiffMode, DiffParseOptions, DiffSide, DiffState,
+    DiffLineRange, DiffMode, DiffParseOptions, DiffSide, DiffSpanHighlight, DiffState,
+    DiffTextPosition,
 };
 ```
 
@@ -113,15 +114,20 @@ when that interpretation completes the declared hunk, it takes precedence.
 Hunk positions must stay ordered on both sides even when a short hunk supplies
 no lines.
 
-Two constructors cover files that are not part of a patch. Both show one column
-in every display mode:
+Three constructors cover files that are not part of a patch. All show one
+column in every display mode:
 
 ```rust
 // A whole file, for reference, with no changes and no folding.
 let source = DiffFile::unchanged("src/retry.rs", &text);
+// Parts of a file, each at its own line numbers, in file order.
+let parts = DiffFile::excerpts("src/retry.rs", [(40, &a), (90, &b)]);
 // A working file with Git conflict markers, including diff3 bases.
 let merge = DiffFile::parse_conflicts("src/retry.rs", &working_text)?;
 ```
+
+In an excerpt file every line carries its file line number; the lines between
+the parts are simply not there, with no disclosure to reveal them.
 
 ## Merge conflicts
 
@@ -224,7 +230,10 @@ self.diff.update(cx, |state, cx| {
 ```
 
 `scroll_to_line` reveals supplied context and expands a collapsed file when
-needed; it cannot reveal lines absent from the patch. `scroll_to_file` shows a
+needed, and lands the line below the pinned file header rather than under it;
+it cannot reveal lines absent from the patch — `has_line` says whether
+the patch carries a line, so the application can decide where a navigation
+lands before scrolling. `scroll_to_file` shows a
 file's header, including a file without source rows, for example from a file
 list. Change navigation moves between changed groups across all files and wraps
 at the ends. Put display mode and navigation commands in the application's
@@ -292,6 +301,7 @@ Diff::new(&self.diff)
     .change_background(true)
     .hover_highlight(DiffHoverHighlight::None)
     .soft_wrap(false)
+    .split_ratio(0.5)
     .h(rems(24.))
 ```
 
@@ -303,6 +313,11 @@ Diff::new(&self.diff)
 - `hover_highlight` emphasizes the line, its number, or both under the pointer.
 - `soft_wrap(true)` wraps long lines at the column width, and rows grow instead
   of scrolling horizontally.
+- `split_ratio` gives the original column that share of the width in Split
+  mode (0.5 by default, clamped to 0.1–0.9), for example from a divider the
+  application lets users drag. Without soft wrap, each column keeps its share
+  and clips its long lines, and the code of both columns scrolls horizontally
+  together while the line numbers stay in place.
 
 Syntax language is detected from each file's path; `DiffFile::with_language`
 overrides it with a highlighter language name such as `rust`. Enable the
@@ -377,6 +392,12 @@ Diff::new(&self.diff)
     .render_header_suffix(|file, _, _| div().child(format!("{} lines", file.additions())))
     .h(rems(24.))
 ```
+
+While a file's content scrolls, its header stays pinned over the list, so long
+files keep their name and controls in view; the next file's header pushes it
+out. The pinned bar repeats the header without the file's annotation cards.
+`sticky_header(false)` turns the pinning off, and headers scroll away with
+their files.
 
 Each callback receives `&DiffFile`, `&mut Window` and `&mut App`, and returns an
 `IntoElement`. `header_visible(false)` hides headers. Callbacks implement `Fn`
@@ -476,8 +497,41 @@ focusable control, such as a ghost `Button` that announces
 the pointer. Pressing a marker does not start a text or line selection. The
 application owns the details panel and returns focus when it closes.
 
-Like annotations, decorations and markers are supplied on every render, so the
-current builder call is their only source.
+`span_highlights` emphasizes a character span inside one line, such as the
+matched text of a search hit:
+
+```rust
+Diff::new(&self.diff).span_highlights([DiffSpanHighlight::new(
+    DiffLinePosition::new(path, DiffSide::Modified, 10),
+    4..9,
+)])
+```
+
+The span is a byte range in the line's content, before tab expansion. Its fill
+paints over syntax, inline emphasis and decorations, and a text selection still
+shows above it. Without `with_background`, the fill is a translucent warning
+color; `with_foreground` sets the text color over a strong fill. A fully
+transparent background leaves whatever the line shows beneath the span, and
+`with_underline` underlines the span in its text color — the way a link reads.
+
+To find text, read each file's `source_lines()`: the lines the patch supplies
+in the order a unified diff shows them (an unchanged line once, at its modified
+side; a change's deleted lines before its added ones), each with its position
+and its text. A match becomes a span highlight, and `scroll_to_line` brings it
+into view:
+
+```rust
+let hits: Vec<DiffSpanHighlight> = self.diff.read(cx).files().iter()
+    .flat_map(|file| file.source_lines().flat_map(|(at, text)| {
+        text.match_indices(words)
+            .map(move |(start, _)| DiffSpanHighlight::new(at.clone(), start..start + words.len()))
+            .collect::<Vec<_>>()
+    }))
+    .collect();
+```
+
+Like annotations, decorations, markers and span highlights are supplied on
+every render, so the current builder call is their only source.
 
 ## Pointer and keyboard interaction
 
@@ -498,6 +552,20 @@ retains its ordinary border.
 `on_line_click` reports a click on a line's code that is not a text-selection
 drag, with the line's position and the click event. `on_line_hover` reports the
 line under the pointer, or `None` when it leaves.
+
+Below the line level, `on_text_hover` reports the character under the pointer
+with the held modifiers, or `None` over no source text: a `DiffTextPosition`
+carries the line's position, the character's byte offset in the line's content
+(the unit span highlight spans use) and the line's text, so the handler can
+read the word around the offset. While the diff has focus it also fires when a
+modifier goes down or up with the pointer at rest, so a link can light up on
+the key alone. `on_text_click` handles a click on a character before
+`on_line_click`; returning `true` claims the click and keeps the line handler
+out of it. `text_cursor` sets the pointer shown over source text, such as a
+pointing hand while the hovered span is a link. Together with an underlined
+span highlight this hosts the usual link idiom: mark the word under
+Cmd/Ctrl-hover, follow it on Cmd/Ctrl-click, while plain clicks keep selecting
+text and lines.
 
 These defaults apply while the code body is focused:
 

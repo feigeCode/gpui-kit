@@ -288,25 +288,27 @@ impl Colorize for Hsla {
         if rgb.a < 1. {
             return format!(
                 "#{:02X}{:02X}{:02X}{:02X}",
-                ((rgb.r * 255.) as u32),
-                ((rgb.g * 255.) as u32),
-                ((rgb.b * 255.) as u32),
-                ((self.a * 255.) as u32)
+                (rgb.r.clamp(0., 1.) * 255.).round() as u8,
+                (rgb.g.clamp(0., 1.) * 255.).round() as u8,
+                (rgb.b.clamp(0., 1.) * 255.).round() as u8,
+                (self.a.clamp(0., 1.) * 255.).round() as u8
             );
         }
 
         format!(
             "#{:02X}{:02X}{:02X}",
-            ((rgb.r * 255.) as u32),
-            ((rgb.g * 255.) as u32),
-            ((rgb.b * 255.) as u32)
+            (rgb.r.clamp(0., 1.) * 255.).round() as u8,
+            (rgb.g.clamp(0., 1.) * 255.).round() as u8,
+            (rgb.b.clamp(0., 1.) * 255.).round() as u8
         )
     }
 
     fn parse_hex(hex: &str) -> Result<Self> {
         let hex = hex.trim_start_matches('#');
         let len = hex.len();
-        if len != 6 && len != 8 {
+        // Check the digits before slicing: a non-ASCII character would make
+        // the byte slices below panic, and `from_str_radix` accepts a sign.
+        if (len != 6 && len != 8) || !hex.bytes().all(|b| b.is_ascii_hexdigit()) {
             return Err(anyhow::anyhow!("invalid hex color"));
         }
 
@@ -966,6 +968,27 @@ mod tests {
     }
 
     #[test]
+    fn test_to_hex_round_trip_without_truncation_drift() {
+        for hex in [
+            "#000000",
+            "#FFFFFF",
+            "#FEFEFE",
+            "#010101",
+            "#1A2B3C",
+            "#7F7F7F",
+            "#8040C080",
+            "#FF8040CC",
+            "#12345678",
+            "#F8FAFC",
+            "#FEF2F2",
+            "#0413FCAA",
+        ] {
+            let parsed = Hsla::parse_hex(hex).unwrap();
+            assert_eq!(parsed.to_hex(), hex, "round-trip drift for {hex}");
+        }
+    }
+
+    #[test]
     fn test_from_hex_string() {
         let color: Hsla = Hsla::parse_hex("#F8FAFC").unwrap();
         assert_eq!(color, rgb(0xf8fafc).into());
@@ -975,6 +998,15 @@ mod tests {
 
         let color: Hsla = Hsla::parse_hex("#0413FCAA").unwrap();
         assert_eq!(color, rgba(0x0413fcaa).into());
+    }
+
+    #[test]
+    fn test_parse_hex_rejects_non_hex_digits() {
+        assert!(Hsla::parse_hex("#+f+f+f").is_err());
+        assert!(Hsla::parse_hex("#ff00+f").is_err());
+        // Six bytes, but the second character is two bytes wide.
+        assert!(Hsla::parse_hex("#a\u{e9}aaa").is_err());
+        assert!(Hsla::parse_hex("#a\u{e9}aaaaa").is_err());
     }
 
     #[test]
@@ -1006,7 +1038,7 @@ mod tests {
 
         assert_eq!(red.mix(blue, 0.5).to_hex(), "#FF00FF");
         assert_eq!(green.mix(red, 0.5).to_hex(), "#FFFF00");
-        assert_eq!(blue.mix(yellow, 0.2).to_hex(), "#0098FF");
+        assert_eq!(blue.mix(yellow, 0.2).to_hex(), "#0099FF");
     }
 
     #[test]
@@ -1067,8 +1099,8 @@ mod tests {
         assert_eq!(format!("{:?}", ColorName::Yellow), "Yellow");
 
         let color = ColorName::Green;
-        assert_eq!(color.scale(500).to_hex(), "#21C55E");
-        assert_eq!(color.scale(1500).to_hex(), "#21C55E");
+        assert_eq!(color.scale(500).to_hex(), "#22C55E");
+        assert_eq!(color.scale(1500).to_hex(), "#22C55E");
 
         for name in ColorName::all().iter() {
             let name1: ColorName = name.to_string().as_str().try_into().unwrap();

@@ -19,7 +19,8 @@ use gpui_kit::*;
 use gpui_kit::component::diff::{
     Diff, DiffAnnotation, DiffChangeIndicator, DiffConflictResolution, DiffDecoration, DiffFile,
     DiffGutterMarker, DiffHoverHighlight, DiffHunkSeparator, DiffInlineUnit, DiffLinePosition,
-    DiffLineRange, DiffMode, DiffParseOptions, DiffSide, DiffState,
+    DiffLineRange, DiffMode, DiffParseOptions, DiffSide, DiffSpanHighlight, DiffState,
+    DiffTextPosition,
 };
 ```
 
@@ -95,14 +96,18 @@ let cut = files.iter().any(DiffFile::is_truncated);
 这些前缀也可能是源代码正文；如果按正文解释能够凑齐 hunk 声明的行数，则优先保留这一解释。
 即使截断的 hunk 没有正文，原始侧和修改侧的 hunk 位置也必须保持有序。
 
-另有两个构造方法用于不属于 patch 的文件，二者在任何显示模式下都只显示一列：
+另有三个构造方法用于不属于 patch 的文件，它们在任何显示模式下都只显示一列：
 
 ```rust
 // 用于参考的完整文件：没有变更，也不折叠。
 let source = DiffFile::unchanged("src/retry.rs", &text);
+// 文件的若干片段，各自保留自己的行号，按文件顺序排列。
+let parts = DiffFile::excerpts("src/retry.rs", [(40, &a), (90, &b)]);
 // 带 Git 冲突标记的工作区文件，支持 diff3 的共同祖先部分。
 let merge = DiffFile::parse_conflicts("src/retry.rs", &working_text)?;
 ```
+
+片段文件中每一行都带自己的文件行号；片段之间的行并不存在，也没有展开控件可以显示它们。
 
 ## 合并冲突
 
@@ -192,7 +197,8 @@ self.diff.update(cx, |state, cx| {
 });
 ```
 
-`scroll_to_line` 会按需展开 patch 已提供的隐藏上下文和已收起的文件，不能显示 patch 中不存在的行。
+`scroll_to_line` 会按需展开 patch 已提供的隐藏上下文和已收起的文件，目标行落在置顶文件头下方而不会被它遮住，不能显示 patch 中不存在的行；
+`has_line` 回答 patch 是否携带某一行，应用可以先判断再决定导航落在哪里。
 `scroll_to_file` 滚动到文件头，没有源文本行的文件也可以定位，适合配合文件列表使用。
 变更导航跨所有文件在各个变更组之间移动，到达两端后循环。
 显示模式切换与导航命令由应用放置在工具栏或菜单中。
@@ -251,6 +257,7 @@ Diff::new(&self.diff)
     .change_background(true)
     .hover_highlight(DiffHoverHighlight::None)
     .soft_wrap(false)
+    .split_ratio(0.5)
     .h(rems(24.))
 ```
 
@@ -260,6 +267,9 @@ Diff::new(&self.diff)
   标记变更行；`change_background(false)` 去掉整行底色，但保留行内强调。
 - `hover_highlight` 强调指针下的行、行号或两者。
 - `soft_wrap(true)` 在列宽处自动换行，行高随内容增加，不再横向滚动。
+- `split_ratio` 设置 Split 模式中原始列所占的宽度比例（默认 0.5，限制在 0.1–0.9），
+  例如由应用提供的可拖动分隔线控制。未启用自动换行时，每一列保持该比例并裁剪过长的行，
+  两列的代码一起横向滚动，行号保持不动。
 
 组件根据每个文件的路径识别语法语言；`DiffFile::with_language` 可以用 `rust` 等高亮语言名覆盖识别结果。
 启用相应的 Cargo grammar feature，例如 `tree-sitter-rust`；`tree-sitter-languages`
@@ -319,6 +329,10 @@ Diff::new(&self.diff)
     .render_header_suffix(|file, _, _| div().child(format!("{} lines", file.additions())))
     .h(rems(24.))
 ```
+
+文件内容滚动时，它的文件头会置顶固定在列表上方，长文件始终保持名称和控件可见；
+下一个文件的文件头会把它推出。置顶栏重复文件头的内容，但不带该文件的批注卡片。
+`sticky_header(false)` 关闭置顶，文件头随文件一起滚出视口。
 
 每个回调接收 `&DiffFile`、`&mut Window` 和 `&mut App`，返回 `IntoElement`。
 `header_visible(false)` 隐藏文件头。回调实现 `Fn`，捕获的值必须满足 `'static`；
@@ -402,7 +416,21 @@ Diff::new(&self.diff)
 marker 既能用鼠标操作，也能用 Enter 和 Space 激活。按下 marker 不会开始文本或行选择。
 详情面板由应用管理，关闭时由应用恢复焦点。
 
-与批注一样，装饰和 marker 在每次渲染时传入，当前的 builder 调用就是它们唯一的数据来源。
+`span_highlights` 强调一行内的一段字符，例如搜索命中的文字：
+
+```rust
+Diff::new(&self.diff).span_highlights([DiffSpanHighlight::new(
+    DiffLinePosition::new(path, DiffSide::Modified, 10),
+    4..9,
+)])
+```
+
+范围是该行内容中的字节区间，按 Tab 展开之前计算。它的背景绘制在语法高亮、行内强调和装饰之上，
+文本选区仍显示在它上面。不调用 `with_background` 时，使用半透明的 warning 颜色；
+`with_foreground` 设置背景较深时的文字颜色。完全透明的背景会保留该行原本显示的内容，
+`with_underline` 按文字颜色加下划线——也就是链接的样子。
+
+与批注一样，装饰、marker 和字符高亮在每次渲染时传入，当前的 builder 调用就是它们唯一的数据来源。
 
 ## 鼠标与键盘交互
 
@@ -416,6 +444,14 @@ Shift+滚轮手势）滚动长行，不改变垂直位置。启用软换行后�
 
 `on_line_click` 报告对某行代码的点击（文本拖选除外），并提供该行位置和点击事件。
 `on_line_hover` 报告指针所在的行，指针离开时报告 `None`。
+
+在行以下的粒度上，`on_text_hover` 报告指针下的字符和当前按住的修饰键，指针不在源文本上时报告
+`None`：`DiffTextPosition` 携带所在行的位置、字符在该行内容中的字节偏移（与字符高亮的
+span 同一单位）以及该行文本，处理器因此能读出偏移附近的词。diff 获得焦点时，指针静止、
+仅修饰键按下或抬起也会触发，链接可以只凭按键亮起。`on_text_click` 先于 `on_line_click`
+处理对字符的点击，返回 `true` 表示占用该次点击，行处理器不再收到它。`text_cursor`
+设置源文本上显示的指针，例如悬停的 span 是链接时显示手形。配合带下划线的字符高亮，
+就是常见的链接习惯用法：Cmd/Ctrl 悬停标出链接，Cmd/Ctrl 点击跳转，普通点击仍然选择文本和行。
 
 以下默认快捷键在代码区域聚焦时生效：
 

@@ -19,17 +19,17 @@ use std::{
     path::{Path, PathBuf},
     rc::Rc,
     sync::{
-        atomic::{AtomicU64, Ordering},
         Arc, Mutex,
+        atomic::{AtomicU64, Ordering},
     },
 };
 
 use gpui::{Entity, TestAppContext, VisualTestContext};
 use tracing::{
+    Event, Metadata, Subscriber,
     field::{Field, Visit},
     span::{Attributes, Id, Record},
     subscriber::Interest,
-    Event, Metadata, Subscriber,
 };
 
 static NEXT_APP: AtomicU64 = AtomicU64::new(0);
@@ -167,17 +167,9 @@ fn render_capturing_errors(
         }
         context.update(|_, cx| {
             build_error = view.read(cx).build_error().map(str::to_owned);
-            tree = view
-                .read(cx)
-                .snapshot()
-                .expect("snapshot")
-                .debug_tree();
+            tree = view.read(cx).snapshot().expect("snapshot").debug_tree();
         });
-        (
-            build_error,
-            tree,
-            collector.errors.lock().unwrap().clone(),
-        )
+        (build_error, tree, collector.errors.lock().unwrap().clone())
     })
 }
 
@@ -213,7 +205,10 @@ export default class Bridged extends View {
         None,
         "the mixed form must build; errors: {errors:?}\ntree:\n{tree}"
     );
-    for needle in ["Input :aria_label(registered)", "Textarea :aria_label(registered)"] {
+    for needle in [
+        "Input :aria_label(registered)",
+        "Textarea :aria_label(registered)",
+    ] {
         assert!(
             tree.contains(needle),
             "`{needle}` missing — the element is not the gpui-component one:\n{tree}"
@@ -224,7 +219,9 @@ export default class Bridged extends View {
         "the gpui-base state must still answer `value()`:\n{tree}"
     );
     assert!(
-        errors.iter().all(|error| !error.contains("failed to materialize")),
+        errors
+            .iter()
+            .all(|error| !error.contains("failed to materialize")),
         "materialization must not fail; captured errors: {errors:?}\ntree:\n{tree}"
     );
     // And specifically not the failure this fix addresses:

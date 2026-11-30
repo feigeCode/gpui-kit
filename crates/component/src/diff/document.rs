@@ -55,6 +55,38 @@ impl DiffLinePosition {
     }
 }
 
+/// One character of a source line, as the pointer finds it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct DiffTextPosition {
+    position: DiffLinePosition,
+    offset: usize,
+    text: SharedString,
+}
+
+impl DiffTextPosition {
+    pub(crate) fn new(position: DiffLinePosition, offset: usize, text: SharedString) -> Self {
+        Self {
+            position,
+            offset,
+            text,
+        }
+    }
+    /// The line the character is on.
+    pub fn position(&self) -> &DiffLinePosition {
+        &self.position
+    }
+    /// The character's byte offset in the line's content, before tab
+    /// expansion: the unit [`super::DiffSpanHighlight`] spans use.
+    pub fn offset(&self) -> usize {
+        self.offset
+    }
+    /// The line's content, so the handler can read the word around the
+    /// offset without a copy of the patch.
+    pub fn text(&self) -> &SharedString {
+        &self.text
+    }
+}
+
 /// An inclusive range of source lines in one file, identified by its
 /// [`DiffFile::path`].
 ///
@@ -550,6 +582,28 @@ impl DiffFile {
             .expect("a newly built file is not shared")
             .conflicts = conflicts;
         self
+    }
+
+    /// The lines the patch supplies, in the order a unified diff shows
+    /// them: an unchanged line once, at its modified side, and a change's
+    /// deleted lines before its added ones. Each comes with its position,
+    /// which [`DiffSpanHighlight`](super::DiffSpanHighlight) and
+    /// [`DiffState::scroll_to_line`](super::DiffState::scroll_to_line) take,
+    /// and its text without the line ending, for finding text in a diff,
+    /// copying it or linking to a line.
+    pub fn source_lines(&self) -> impl Iterator<Item = (DiffLinePosition, &SharedString)> + '_ {
+        self.patch_lines().iter().filter_map(|line| {
+            let (side, ix) = match (line.line(DiffSide::Modified), line.line(DiffSide::Original)) {
+                (Some(ix), _) => (DiffSide::Modified, ix),
+                (None, Some(ix)) => (DiffSide::Original, ix),
+                (None, None) => return None,
+            };
+            let source = &self.lines(side)[ix];
+            Some((
+                DiffLinePosition::new(self.path().clone(), side, source.line_number()),
+                source.text(),
+            ))
+        })
     }
 
     pub(crate) fn lines_count(&self, side: DiffSide) -> usize {

@@ -17,8 +17,8 @@ pub mod shape;
 use std::{fmt::Debug, ops::Add, time::Duration};
 
 use gpui::{
-    AnyElement, App, Bounds, ElementId, IntoElement, Path, PathBuilder, Pixels, Point, Window,
-    point, px,
+    AnyElement, App, Bounds, ElementId, IntoElement, Path, PathBuilder, Pixels, Point,
+    SharedString, Window, point, px,
 };
 
 use crate::{Spring, motion::Transition};
@@ -141,6 +141,17 @@ pub trait Plot: IntoElement {
         None
     }
 
+    /// The name assistive technology reads for this plot.
+    ///
+    /// A plot paints its marks directly and has no text of its own, so it is
+    /// left out of the accessibility tree unless it returns `Some`. Then it is
+    /// an image node named by the label, which needs an [`Plot::id`] too.
+    ///
+    /// The default returns `None`.
+    fn accessibility_label(&self) -> Option<SharedString> {
+        None
+    }
+
     /// Whether a plot with an [`Plot::id`] tracks hover and shows its tooltip.
     ///
     /// `false` keeps the id's state — appear motion and path caches — without
@@ -244,7 +255,7 @@ where
     point(x, y) + origin
 }
 
-pub fn polygon<T>(points: &[Point<T>], bounds: &Bounds<Pixels>) -> Option<Path<Pixels>>
+pub fn polygon<T>(points: &[Point<T>], bounds: &Bounds<Pixels>) -> Option<Path>
 where
     T: Default + Clone + Copy + Debug + Into<f32> + PartialEq,
 {

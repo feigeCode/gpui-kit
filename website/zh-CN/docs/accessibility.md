@@ -169,6 +169,7 @@ fn main() {
 | Tab、tab list | Tab 与 TabList role；Tab 报告选中状态，也可报告它在集合中的位置。 |
 | Slider、Progress | 名称、数值和范围；Slider 处理无障碍 Increment、Decrement 操作。不确定进度的 Progress 不报告数值。 |
 | Table | Table、row、header、cell role、索引及可选的计数。应给 Table 根节点命名。 |
+| Label | Label role，文本作为节点的值。掩码或空的 Label 不产生节点。循环中创建的 Label 应各自设置 `.id(...)`。 |
 
 带文字的按钮默认用可见文字作为无障碍名称。纯图标按钮应显式命名：
 
@@ -299,6 +300,18 @@ fn main() {
 在实际窗口逐条验收。鼠标点击后，**Activations: 0** 应变为 **Activations: 1**。从控件外用 Tab 进入，确认焦点环可见；按 Enter 后应为 **Activations: 2**，按 Space 后应为 **Activations: 3**。再用 Tab 离开、Shift+Tab 返回，确认它仍在导航顺序中。使用目标平台的无障碍检查器，找到名称为 **Activate counter** 的 Button，以及名称与可见计数一致的 Status。再用辅助技术执行 Button 的 Click 操作，确认计数恰好增加一次。无头 snapshot 可以检查 role、名称和更新后的模型，但不能证明焦点环可见、平台适配器暴露了节点，或屏幕阅读器播报了变化中的 Status。
 
 若 Tab 跳过控件，同时检查保留句柄上的 `.tab_stop(true)` 和当前渲染节点上的 `.track_focus(...)`。若 role 或名称缺失，检查同一节点是否设置稳定 ID、role 与 label。若一次激活增加两次，寻找是否有第二个 Click 或按键 handler 重复调用同一命令。此练习展示一个类似按钮的控件；真实应用命令优先使用标准 Button，它还处理组件的其他状态与样式。
+
+## 播报状态变化
+
+`Role::Status` 只描述节点，并不会让平台在内容变化时朗读它。若用户需要在不移动焦点的情况下听到结果，例如保存完成或搜索结果数量，可用 `LiveRegion` 显示它：
+
+```rust
+use gpui_kit::component::live_region::LiveRegion;
+
+LiveRegion::new("save-status", status).text_sm()
+```
+
+`LiveRegion` 写入 GPUI 元素无法自行设置的 AccessKit `live` 属性，并为各平台适配器提供文字：macOS 播报 value，Windows 和 Linux 播报名称。它绘制自身文字，并且是这段文字唯一的无障碍节点，因此用户浏览界面时只会听到一次；可以像 `div` 一样设置样式，若只需播报而不显示，可设为无尺寸（`.absolute().size_0().overflow_hidden()`）。文字变化时，以及区域带着文字首次出现时都会播报；空文字不播报，再次设置相同文字也不会播报。保持 ID 稳定：新的 ID 是新节点，会再次播报。默认以 polite 方式等待当前朗读结束；`.assertive()` 会打断朗读，只用于阻碍当前任务的错误。
 
 ## 自定义 `Element`
 

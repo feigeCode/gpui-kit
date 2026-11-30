@@ -117,6 +117,7 @@ window.open_dialog(cx, move |dialog, _, _| {
     dialog.close_button(false).p_0().content(move |content, _, _| {
         content.child(
             Command::new(&state)
+                .large()
                 .bordered(false)
                 .placeholder("Type a command or search...")
                 .items([
@@ -211,7 +212,7 @@ impl StockSearch {
 
 ## 搜索
 
-Command 默认在条目的 label 和 keywords 中进行忽略大小写的子串匹配。空查询会匹配全部条目。分组中的条目全被过滤时，其标题会隐藏；过滤后位于首尾或相邻的分隔线不会显示。
+Command 默认在条目的 label 和 keywords 中进行忽略大小写的子串匹配。空查询会匹配全部条目。分组中的条目全被过滤时，其标题会隐藏；过滤后位于首尾或相邻的分隔线不会显示。设置 `.highlight_matches(true)` 后（默认关闭），每一行会高亮 label 中与查询匹配的部分；通过 `child` 构建的行，以及设置了 `filterable(false)` 的面板，不显示高亮。
 
 ```rust
 CommandItem::new().label("Profile")
@@ -268,6 +269,8 @@ Command::new(&state).scroll_bounce(true)
 | `footer` | `footer<F, E>(F) -> Self`，使用相同的回调约束；渲染在列表之下。 |
 
 `Command` 实现了 [`Styled`]，因此 `w`、`max_w`、`bg` 和其他样式可作用于面板外框。
+
+`Command` 也实现了 [`Sizable`]：`xsmall`、`small`、`large` 和 `with_size` 设置搜索框的高度、文字和图标，与 `Input` 的尺寸一致。默认：`Size::Medium`。在对话框中单独打开的命令面板通常使用 `large`。
 
 ## CommandItem
 

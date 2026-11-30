@@ -6,7 +6,7 @@ use gpui::{
     Styled, Window, prelude::FluentBuilder as _, relative,
 };
 
-use super::{EditorState, Input};
+use super::{EditorState, GutterStyle, Input};
 use crate::highlighter::HighlightTheme;
 use crate::native_menu::NativeMenu;
 use crate::{ActiveTheme as _, RoleOverride, Sizable, Size, StyledExt as _};
@@ -91,6 +91,7 @@ impl EditorStyleOverrides {
 #[derive(IntoElement)]
 pub struct Editor {
     state: Entity<EditorState>,
+    gutter_style: GutterStyle,
     style: StyleRefinement,
     size: Size,
     height: Option<DefiniteLength>,
@@ -116,6 +117,7 @@ impl Editor {
     pub fn new(state: &Entity<EditorState>) -> Self {
         Self {
             state: state.clone(),
+            gutter_style: GutterStyle::default(),
             style: StyleRefinement::default(),
             size: Size::default(),
             height: None,
@@ -130,6 +132,14 @@ impl Editor {
             editor_style: None,
             paste_handler: None,
         }
+    }
+
+    /// Overrides specified line-number properties for this editor.
+    ///
+    /// Omitting this on a later render restores the inherited defaults.
+    pub fn gutter_style(mut self, style: GutterStyle) -> Self {
+        self.gutter_style.apply_overrides(style);
+        self
     }
 
     pub fn h(mut self, height: impl Into<DefiniteLength>) -> Self {
@@ -180,9 +190,11 @@ impl Editor {
     /// Replace the built-in context menu shown on right-click.
     ///
     /// The closure receives an empty menu and returns the one to show, so it
-    /// decides entirely what appears — the default items are not added. It
-    /// shows only while the state's context menu is enabled, which is the
-    /// default.
+    /// decides entirely what appears — the default items are not added, unless
+    /// it adds them with [`super::default_context_menu`]. It shows only while
+    /// the state's context menu is enabled, which is the default. Read the
+    /// state's `context_menu_hit()` to tell a right-click on the gutter from one
+    /// on the text.
     pub fn context_menu(
         mut self,
         f: impl Fn(NativeMenu, &mut Window, &mut App) -> NativeMenu + 'static,
@@ -237,6 +249,7 @@ impl Styled for Editor {
 impl RenderOnce for Editor {
     fn render(self, _: &mut Window, cx: &mut App) -> impl IntoElement {
         Input::from_state(self.state.clone())
+            .gutter_style(self.gutter_style)
             // Source code wants a monospace font at a code size, and rows that
             // follow that size. These come first so that a text style set on
             // this editor refines over them: `.text_sm()` and `.font_family()`
@@ -268,10 +281,12 @@ impl RenderOnce for Editor {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::input::EditorState;
+    use crate::input::{
+        EditorState, GutterColumn, InputHit, InputHitArea, SelectAll, default_context_menu,
+    };
     use gpui::{
         AppContext as _, Context, InteractiveElement as _, ParentElement as _, Pixels, Render,
-        TestAppContext, VisualTestContext, div, px,
+        TestAppContext, VisualTestContext, div, px, rems,
     };
     use gpui_base::input::{InputEditorStyle, SharedHighlightStyleResolver};
 
@@ -517,6 +532,122 @@ mod tests {
         assert!(Arc::ptr_eq(&painted.highlight_styles, &expected));
     }
 
+    #[gpui::test]
+    fn test_editor_gutter_style_builder(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| EditorState::new(window, cx));
+            let defaults = GutterStyle::default()
+                .with_gap(px(12.))
+                .with_line_number_color(gpui::rgb(0x808080).into())
+                .with_active_line_number_color(gpui::rgb(0xeeeeee).into())
+                .with_line_number_font_family("Number Font")
+                .with_line_number_font_size(px(12.));
+            let editor = Editor::new(&state)
+                .gutter_style(defaults.clone())
+                .gutter_style(GutterStyle::default().with_gap(px(0.)));
+            assert_eq!(editor.gutter_style, defaults.with_gap(px(0.)));
+            Harness {
+                state,
+                text_size: None,
+            }
+        });
+    }
+
+    struct GutterHarness {
+        state: Entity<EditorState>,
+        overrides: Option<GutterStyle>,
+    }
+
+    impl Render for GutterHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full().child(
+                Editor::new(&self.state)
+                    .font_family(".SystemUIFont")
+                    .text_size(rems(1.))
+                    .when_some(self.overrides.clone(), |this, style| {
+                        this.gutter_style(style)
+                    }),
+            )
+        }
+    }
+
+    #[gpui::test]
+    fn gutter_overrides_and_removal_reach_the_rendered_editor(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (view, cx) = cx.add_window_view(|window, cx| GutterHarness {
+            state: cx.new(|cx| EditorState::new(window, cx).default_value("hello\nworld")),
+            overrides: None,
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        let measure = |cx: &mut VisualTestContext| {
+            cx.update(|window, cx| {
+                window.refresh();
+                window.draw(cx).clear(cx);
+                let state = state.read(cx);
+                let caret = state
+                    .prepaint_caret_geometry()
+                    .expect("editor must prepaint");
+                (
+                    caret.cursor_bounds().left() - caret.input_bounds().left(),
+                    caret.line_height(),
+                    state.range_to_bounds(&(0..1)).unwrap().size.width,
+                )
+            })
+        };
+        let baseline = measure(cx);
+
+        view.update(cx, |view, cx| {
+            view.overrides = Some(
+                GutterStyle::default()
+                    .with_gap(px(18.))
+                    .with_line_number_font_family(".SystemUIFont")
+                    .with_line_number_font_size(px(16.)),
+            );
+            cx.notify();
+        });
+        let configured = measure(cx);
+        assert_eq!(configured.0 - baseline.0, px(12.));
+        assert_eq!((configured.1, configured.2), (baseline.1, baseline.2));
+
+        view.update(cx, |view, cx| {
+            view.overrides = Some(GutterStyle::default().with_gap(px(0.)));
+            cx.notify();
+        });
+        let overridden = measure(cx);
+        assert_eq!(configured.0 - overridden.0, px(18.));
+
+        view.update(cx, |view, cx| {
+            view.overrides = Some(
+                GutterStyle::default()
+                    .with_gap(px(0.))
+                    .with_line_number_font_size(px(24.)),
+            );
+            cx.notify();
+        });
+        let changed = measure(cx);
+        // Gutter typography must remain independent of the body metrics.
+        assert!(changed.0 > overridden.0);
+        assert_eq!((changed.1, changed.2), (baseline.1, baseline.2));
+
+        view.update(cx, |view, cx| {
+            view.overrides = Some(
+                GutterStyle::default()
+                    .with_gap(px(24.))
+                    .with_line_number_font_size(px(24.)),
+            );
+            cx.notify();
+        });
+        let restored = measure(cx);
+        assert_eq!(restored.0 - changed.0, px(24.));
+
+        view.update(cx, |view, cx| {
+            view.overrides = None;
+            cx.notify();
+        });
+        assert_eq!(measure(cx), baseline);
+    }
+
     struct Harness {
         state: Entity<EditorState>,
         /// A text size set on the editor, as `.text_sm()` would.
@@ -530,6 +661,121 @@ mod tests {
                     .when_some(self.text_size, |this, size| this.text_size(size)),
             )
         }
+    }
+
+    #[gpui::test]
+    fn gutter_and_body_follow_window_zoom_without_compounding(cx: &mut TestAppContext) {
+        use crate::{ElementExt as _, Root, Theme, init};
+        use std::cell::Cell;
+
+        struct ZoomHarness {
+            editor: Entity<GutterHarness>,
+            spacing_edges: Rc<Cell<(Pixels, Pixels)>>,
+        }
+
+        impl Render for ZoomHarness {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                let first = self.spacing_edges.clone();
+                let second = self.spacing_edges.clone();
+                div()
+                    .relative()
+                    .size_full()
+                    .child(self.editor.clone())
+                    .child(
+                        div()
+                            .absolute()
+                            .flex()
+                            .gap_2()
+                            .child(div().w(px(1.)).h(px(1.)).on_prepaint(move |bounds, _, _| {
+                                first.set((bounds.right(), first.get().1));
+                            }))
+                            .child(div().w(px(1.)).h(px(1.)).on_prepaint(move |bounds, _, _| {
+                                second.set((second.get().0, bounds.left()));
+                            })),
+                    )
+            }
+        }
+
+        cx.update(|cx| {
+            init(cx);
+            Theme::update(cx, |theme| theme.font_size = px(22.));
+        });
+        let spacing_edges = Rc::new(Cell::new((px(0.), px(0.))));
+        let mut view = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let editor = cx.new(|cx| GutterHarness {
+                state: cx.new(|cx| {
+                    EditorState::new(window, cx)
+                        .folding(false)
+                        .default_value("hello\nworld")
+                }),
+                overrides: Some(
+                    GutterStyle::default()
+                        .with_gap(rems(0.75))
+                        .with_line_number_font_size(rems(0.75)),
+                ),
+            });
+            view = Some(editor.clone());
+            let content = cx.new(|_| ZoomHarness {
+                editor,
+                spacing_edges: spacing_edges.clone(),
+            });
+            // Mount the production root to exercise Kit's theme-driven rem scale.
+            Root::new(content, window, cx)
+        });
+        let view = view.unwrap();
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        let measure = |cx: &mut VisualTestContext, rem_size: Option<f32>| {
+            cx.update(|window, cx| {
+                if let Some(rem_size) = rem_size {
+                    Theme::update(cx, |theme| theme.font_size = px(rem_size));
+                }
+                // Verify that window zoom survives independently rendered frames.
+                for _ in 0..2 {
+                    window.refresh();
+                    window.draw(cx).clear(cx);
+                }
+                let caret = state.read(cx).prepaint_caret_geometry().unwrap();
+                let (first_right, second_left) = spacing_edges.get();
+                (
+                    caret.cursor_bounds().left() - caret.input_bounds().left(),
+                    caret.line_height(),
+                    second_left - first_right,
+                    window.rem_size(),
+                )
+            })
+        };
+        let initial = measure(cx, None);
+        assert_eq!(
+            (initial.1, initial.2, initial.3),
+            (px(33.), px(11.), px(22.))
+        );
+        let baseline = measure(cx, Some(16.));
+        for (rem_size, scale, expected_height) in [
+            (12., 0.75, 18.),
+            (24., 1.5, 36.),
+            (32., 2., 48.),
+            (16., 1., 24.),
+        ] {
+            let measured = measure(cx, Some(rem_size));
+            let expected_width = baseline.0 * scale;
+            // Shaping and gutter-coordinate subtraction round independently in
+            // f32; allow arithmetic roundoff rather than a visible pixel offset.
+            let tolerance = measured.0.abs().max(expected_width.abs()) * (4. * f32::EPSILON);
+            assert!((measured.0 - expected_width).abs() <= tolerance);
+            assert_eq!(measured.1, px(expected_height));
+            assert_eq!(measured.2, px(rem_size * 0.5));
+            assert_eq!(measured.3, px(rem_size));
+        }
+        assert_eq!(measure(cx, Some(16.)), baseline);
+        assert_eq!(measure(cx, None), baseline);
+        let zoomed = measure(cx, Some(24.));
+        assert_eq!(measure(cx, None), zoomed);
+        view.read_with(cx, |view, _| {
+            let style = view.overrides.as_ref().unwrap();
+            assert_eq!(style.gap(), Some(rems(0.75).into()));
+            assert_eq!(style.line_number_font_size(), Some(rems(0.75).into()));
+        });
     }
 
     /// The row height the editor laid out with, which follows its font size.
@@ -618,6 +864,35 @@ mod tests {
             // Only the insets change, not the font.
             assert_eq!(line_height, rows, "{size:?}");
         }
+    }
+
+    #[gpui::test]
+    fn a_gutter_on_the_right_keeps_the_padding_it_has_on_the_left(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let mut state = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let editor = cx.new(|cx| EditorState::new(window, cx).default_value("fn main() {}"));
+            state = Some(editor.clone());
+            Harness {
+                state: editor,
+                text_size: None,
+            }
+        });
+        let state = state.unwrap();
+        let mut padding = |side: crate::Side| {
+            VisualTestContext::update(cx, |window, cx| {
+                state.update(cx, |state, cx| state.set_gutter_side(side, cx));
+                window.draw(cx).clear(cx);
+                let bounds = state.read(cx).input_bounds();
+                (bounds.left(), window.viewport_size().width - bounds.right())
+            })
+        };
+
+        let (left_outer, left_inner) = padding(crate::Side::Left);
+        let (right_inner, right_outer) = padding(crate::Side::Right);
+        assert!(left_outer < left_inner);
+        assert_eq!(right_outer, left_outer);
+        assert_eq!(right_inner, left_inner);
     }
 
     #[gpui::test]
@@ -801,6 +1076,207 @@ mod tests {
                 assert_eq!(state.text().to_string(), "/*x*/!");
             });
         });
+    }
+
+    #[gpui::test]
+    fn row_backgrounds_alone_keep_the_gutter_width(cx: &mut TestAppContext) {
+        use crate::input::{LineDecoration, LineDecorationProvider};
+        use std::ops::Range;
+
+        struct Backgrounds;
+
+        impl LineDecorationProvider for Backgrounds {
+            fn line_decorations(&self, rows: Range<usize>, cx: &App) -> Vec<LineDecoration> {
+                rows.map(|row| LineDecoration::new(row).with_background(cx.theme().success))
+                    .collect()
+            }
+        }
+
+        cx.update(crate::init);
+        let mut editor = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| EditorState::new(window, cx).default_value("first\nsecond"));
+            editor = Some(state.clone());
+            Harness {
+                state,
+                text_size: None,
+            }
+        });
+        let editor = editor.unwrap();
+        VisualTestContext::update(cx, |window, cx| {
+            window.draw(cx).clear(cx);
+            let text_x = |cx: &App| editor.read(cx).range_to_bounds(&(0..0)).unwrap().left();
+            let plain = text_x(cx);
+            editor.update(cx, |state, cx| {
+                state.create_line_decorations_collection(Rc::new(Backgrounds), cx);
+            });
+            window.draw(cx).clear(cx);
+            assert_eq!(text_x(cx), plain);
+        });
+    }
+
+    #[gpui::test]
+    fn gutter_icons_follow_editor_font_changes_without_changing_rem(cx: &mut TestAppContext) {
+        use crate::IconName;
+        use crate::input::{LineDecoration, LineDecorationProvider};
+        use gpui_kit_assets::IconNamed as _;
+        use std::ops::Range;
+
+        struct Icons;
+
+        impl LineDecorationProvider for Icons {
+            fn line_decorations(&self, rows: Range<usize>, cx: &App) -> Vec<LineDecoration> {
+                rows.map(|row| {
+                    LineDecoration::new(row)
+                        .with_gutter_icon(IconName::Plus.path(), cx.theme().success)
+                })
+                .collect()
+            }
+
+            fn has_gutter_icons(&self) -> bool {
+                true
+            }
+        }
+
+        cx.update(crate::init);
+        let mut editor = None;
+        let mut harness = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| EditorState::new(window, cx).default_value("first\nsecond"));
+            editor = Some(state.clone());
+            harness = Some(cx.entity());
+            Harness {
+                state,
+                text_size: None,
+            }
+        });
+        let editor = editor.unwrap();
+        let harness = harness.unwrap();
+        VisualTestContext::update(cx, |window, cx| {
+            let rem_size = window.rem_size();
+            let mut previous = None;
+            for font_size in [px(11.), px(20.)] {
+                harness.update(cx, |view, cx| {
+                    view.text_size = Some(font_size);
+                    cx.notify();
+                });
+                window.draw(cx).clear(cx);
+                let without = editor.read(cx).range_to_bounds(&(0..0)).unwrap().left();
+                let collection = editor.update(cx, |state, cx| {
+                    state.create_line_decorations_collection(Rc::new(Icons), cx)
+                });
+                window.draw(cx).clear(cx);
+                let state = editor.read(cx);
+                let column = state.range_to_bounds(&(0..0)).unwrap().left() - without;
+                let row_height = state.row_bounds(0).unwrap().size.height;
+                assert!(column > px(0.));
+                if let Some((previous_column, previous_height)) = previous {
+                    assert!(
+                        column > previous_column,
+                        "the icons' column did not follow the font"
+                    );
+                    let expected = previous_column * (row_height / previous_height);
+                    assert!(
+                        (column - expected).abs() < px(0.01),
+                        "icons and rows scaled apart: column {column:?}, previous column {previous_column:?}, row {row_height:?}, previous row {previous_height:?}"
+                    );
+                }
+                previous = Some((column, row_height));
+                assert_eq!(window.rem_size(), rem_size);
+                collection.clear(cx);
+                window.draw(cx).clear(cx);
+                assert_eq!(
+                    editor.read(cx).range_to_bounds(&(0..0)).unwrap().left(),
+                    without
+                );
+            }
+        });
+    }
+
+    struct MenuHarness {
+        state: Entity<EditorState>,
+        opened: Rc<std::cell::RefCell<Vec<Vec<Option<SharedString>>>>>,
+    }
+
+    impl Render for MenuHarness {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            let state = self.state.clone();
+            let opened = self.opened.clone();
+            div()
+                .size_full()
+                .child(Editor::new(&self.state).context_menu(move |menu, _, cx| {
+                    let state = state.read(cx);
+                    let menu = match state.context_menu_hit() {
+                        Some(InputHit {
+                            area:
+                                InputHitArea::Gutter {
+                                    column: Some(GutterColumn::LineNumbers),
+                                    ..
+                                },
+                            row: Some(row),
+                            ..
+                        }) => menu
+                            .menu(format!("Line {row}"), Box::new(SelectAll))
+                            .separator(),
+                        _ => menu,
+                    };
+                    let menu = default_context_menu(menu, state.context_menu_capabilities());
+                    opened.borrow_mut().push(menu.labels());
+                    NativeMenu::new()
+                }))
+        }
+    }
+
+    #[gpui::test]
+    fn a_custom_context_menu_knows_the_line_number_it_was_opened_on(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let opened: Rc<std::cell::RefCell<Vec<_>>> = Default::default();
+        let mut editor = None;
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let state = cx.new(|cx| EditorState::new(window, cx).default_value("one\ntwo\nthree"));
+            editor = Some(state.clone());
+            MenuHarness {
+                state,
+                opened: opened.clone(),
+            }
+        });
+        let editor = editor.unwrap();
+        VisualTestContext::update(cx, |window, cx| window.draw(cx).clear(cx));
+        let (gutter, text) = cx.read(|cx| {
+            let state = editor.read(cx);
+            let y = state.row_bounds(1).unwrap().center().y;
+            let column = |x: &Pixels| {
+                matches!(
+                    state.hit_test(gpui::point(*x, y)).map(|hit| hit.area),
+                    Some(InputHitArea::Gutter {
+                        column: Some(GutterColumn::LineNumbers),
+                        ..
+                    })
+                )
+            };
+            let xs: Vec<Pixels> = (0..200).map(|x| px(x as f32)).collect();
+            let gutter = *xs.iter().find(|x| column(x)).expect("a line number");
+            let text = state.range_to_bounds(&(4..4)).unwrap().left() + px(2.);
+            (gpui::point(gutter, y), gpui::point(text, y))
+        });
+        for position in [gutter, text] {
+            cx.simulate_mouse_down(position, gpui::MouseButton::Right, Default::default());
+            cx.simulate_mouse_up(position, gpui::MouseButton::Right, Default::default());
+            cx.run_until_parked();
+        }
+
+        let defaults = default_context_menu(
+            NativeMenu::new(),
+            cx.read(|cx| editor.read(cx).context_menu_capabilities()),
+        )
+        .labels();
+        assert!(defaults.contains(&Some("Copy".into())), "{defaults:?}");
+        let opened = opened.borrow();
+        assert_eq!(opened.len(), 2);
+        let mut on_line_number = vec![Some("Line 1".into()), None];
+        on_line_number.extend(defaults.iter().cloned());
+        assert_eq!(opened[0], on_line_number);
+        assert_eq!(opened[1], defaults);
     }
 
     #[gpui::test]

@@ -1,4 +1,5 @@
 use crate::*;
+use gpui_kit::base::LogicalStyledExt as _;
 use gpui_kit::component::{
     Icon, IconName, ThemeStyled as _,
     button::{Button, ButtonVariants as _},
@@ -89,6 +90,7 @@ impl Gallery {
                 StoryContainer::panel::<DiffStory>(window, cx),
                 StoryContainer::panel::<DockStory>(window, cx),
                 StoryContainer::panel::<DropdownButtonStory>(window, cx),
+                StoryContainer::panel::<EditorDiffStory>(window, cx),
                 StoryContainer::panel::<EditorStory>(window, cx),
                 StoryContainer::panel::<EmptyStory>(window, cx),
                 StoryContainer::panel::<FormStory>(window, cx),
@@ -101,7 +103,9 @@ impl Gallery {
                 StoryContainer::panel::<InputGroupStory>(window, cx),
                 StoryContainer::panel::<KbdStory>(window, cx),
                 StoryContainer::panel::<LabelStory>(window, cx),
+                StoryContainer::panel::<LayoutDirectionStory>(window, cx),
                 StoryContainer::panel::<ListStory>(window, cx),
+                StoryContainer::panel::<LiveRegionStory>(window, cx),
                 StoryContainer::panel::<MenuStory>(window, cx),
                 StoryContainer::panel::<MarkerStory>(window, cx),
                 StoryContainer::panel::<MessageStory>(window, cx),
@@ -307,6 +311,7 @@ impl Render for Gallery {
             .overflow_x_hidden()
             .child(
                 h_flex()
+                    .flex_row_dir(cx)
                     .id("header")
                     .p_4()
                     .border_b_1()
@@ -337,6 +342,7 @@ impl Render for Gallery {
         // The sidebar slides out of the layout when collapsed and back when the
         // toggle in the status bar reopens it.
         let body = h_flex()
+            .flex_row_dir(cx)
             .size_full()
             .child(
                 Sidebar::new("gallery-sidebar")

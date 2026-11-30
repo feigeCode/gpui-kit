@@ -1,22 +1,27 @@
 use crate::TestSupportExt as _;
+use crate::ValueMapping;
 use std::ops::Range;
 
 use gpui::{
     AccessibleAction, Along, AnyElement, App, AppContext as _, Axis, Bounds, Context, Div,
     DragMoveEvent, Empty, Entity, EntityId, EventEmitter, FocusHandle, HitboxBehavior,
-    InteractiveElement, IntoElement, MouseButton, MouseDownEvent, Orientation, ParentElement,
-    Pixels, Point, Render, RenderOnce, Role, SharedString, StatefulInteractiveElement,
-    StyleRefinement, Styled, TouchDragEvent, TouchPhase, Window, div, prelude::FluentBuilder as _,
-    px,
+    InteractiveElement, IntoElement, KeyDownEvent, Keystroke, MouseButton, MouseDownEvent,
+    Orientation, ParentElement, Pixels, Point, Render, RenderOnce, Role, SharedString,
+    StatefulInteractiveElement, StyleRefinement, Styled, TouchDragEvent, TouchPhase, Window,
+    accesskit::ActionData, div, prelude::FluentBuilder as _, px,
 };
 
-use crate::{a11y_disabled::A11yDisabledExt as _, element_ext::ElementExt, geometry::AxisExt};
+use crate::{
+    LayoutDirection, a11y_disabled::A11yDisabledExt as _, element_ext::ElementExt,
+    geometry::AxisExt,
+};
 
 /// Events emitted by the [`SliderState`].
 pub enum SliderEvent {
     /// Emitted continuously while the slider value is being changed by the user.
     Change(SliderValue),
-    /// Emitted once when the user releases the slider after a drag or click.
+    /// Emitted once when the user releases the slider after a drag or click, and after
+    /// each step from the keyboard or an assistive technology.
     Release(SliderValue),
 }
 
@@ -121,40 +126,17 @@ impl SliderValue {
     }
 }
 
-/// The scale mode of the slider.
+/// Deprecated: use [`ValueMapping`] and [`SliderState::mapping`] instead.
+#[deprecated(note = "use `ValueMapping` with `SliderState::mapping`")]
+#[allow(deprecated)]
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub enum SliderScale {
-    /// Linear scale where values change uniformly across the slider range.
-    /// This is the default mode.
     #[default]
     Linear,
-    /// Logarithmic scale where the distance between values increases exponentially.
-    ///
-    /// This is useful for parameters that have a large range of values where smaller
-    /// changes are more significant at lower values. Common examples include:
-    ///
-    /// - Volume controls (human hearing perception is logarithmic)
-    /// - Frequency controls (musical notes follow a logarithmic scale)
-    /// - Zoom levels
-    /// - Any parameter where you want finer control at lower values
-    ///
-    /// # For example
-    ///
-    /// ```
-    /// use gpui_base::slider::{SliderScale, SliderState};
-    ///
-    /// let slider = SliderState::new()
-    ///     .min(1.0)    // Must be > 0 for logarithmic scale
-    ///     .max(1000.0)
-    ///     .scale(SliderScale::Logarithmic);
-    /// ```
-    ///
-    /// - Moving the slider 1/3 of the way will yield ~10
-    /// - Moving it 2/3 of the way will yield ~100
-    /// - The full range covers 3 orders of magnitude evenly
     Logarithmic,
 }
 
+#[allow(deprecated)]
 impl SliderScale {
     #[inline]
     pub fn is_linear(&self) -> bool {
@@ -164,6 +146,16 @@ impl SliderScale {
     #[inline]
     pub fn is_logarithmic(&self) -> bool {
         matches!(self, SliderScale::Logarithmic)
+    }
+}
+
+#[allow(deprecated)]
+impl From<SliderScale> for ValueMapping {
+    fn from(scale: SliderScale) -> Self {
+        match scale {
+            SliderScale::Linear => Self::Linear,
+            SliderScale::Logarithmic => Self::Logarithmic,
+        }
     }
 }
 
@@ -177,7 +169,7 @@ pub struct SliderState {
     percentage: Range<f32>,
     /// The bounds of the slider after rendered.
     bounds: Bounds<Pixels>,
-    scale: SliderScale,
+    mapping: ValueMapping,
     /// Tracks whether the user is currently interacting with the slider so we
     /// only emit [`SliderEvent::Release`] after a real press/drag.
     dragging: bool,
@@ -204,7 +196,7 @@ impl SliderState {
             value: SliderValue::default(),
             percentage: (0.0..0.0),
             bounds: Bounds::default(),
-            scale: SliderScale::default(),
+            mapping: ValueMapping::default(),
             dragging: false,
             touch_drag: None,
         }
@@ -212,14 +204,14 @@ impl SliderState {
 
     /// Set the minimum value of the slider, default: 0.0
     pub fn min(mut self, min: f32) -> Self {
-        if self.scale.is_logarithmic() {
+        if self.mapping.is_logarithmic() {
             assert!(
                 min > 0.0,
-                "`min` must be greater than 0 for SliderScale::Logarithmic"
+                "`min` must be greater than 0 for a logarithmic mapping"
             );
             assert!(
                 min < self.max,
-                "`min` must be less than `max` for Logarithmic scale"
+                "`min` must be less than `max` for a logarithmic mapping"
             );
         }
         self.min = min;
@@ -229,10 +221,10 @@ impl SliderState {
 
     /// Set the maximum value of the slider, default: 100.0
     pub fn max(mut self, max: f32) -> Self {
-        if self.scale.is_logarithmic() {
+        if self.mapping.is_logarithmic() {
             assert!(
                 max > self.min,
-                "`max` must be greater than `min` for Logarithmic scale"
+                "`max` must be greater than `min` for a logarithmic mapping"
             );
         }
         self.max = max;
@@ -246,21 +238,49 @@ impl SliderState {
         self
     }
 
-    /// Set the scale of the slider, default: [`SliderScale::Linear`].
-    pub fn scale(mut self, scale: SliderScale) -> Self {
-        if scale.is_logarithmic() {
+    /// Set how the slider maps its position to a value, default:
+    /// [`ValueMapping::Linear`].
+    ///
+    /// A logarithmic mapping asserts that `min` is greater than zero and below
+    /// `max`.
+    ///
+    /// # Example
+    ///
+    /// A frequency slider over 20 Hz to 20 kHz, even across three decades:
+    ///
+    /// ```
+    /// use gpui_base::{ValueMapping, slider::SliderState};
+    ///
+    /// let slider = SliderState::new()
+    ///     .min(20.0)
+    ///     .max(20_000.0)
+    ///     .mapping(ValueMapping::custom(
+    ///         |hz| (hz / 20.0).log(1000.0),
+    ///         |percentage| 20.0 * 1000.0_f32.powf(percentage),
+    ///     ));
+    /// ```
+    pub fn mapping(mut self, mapping: impl Into<ValueMapping>) -> Self {
+        let mapping = mapping.into();
+        if mapping.is_logarithmic() {
             assert!(
                 self.min > 0.0,
-                "`min` must be greater than 0 for Logarithmic scale"
+                "`min` must be greater than 0 for a logarithmic mapping"
             );
             assert!(
                 self.max > self.min,
-                "`max` must be greater than `min` for Logarithmic scale"
+                "`max` must be greater than `min` for a logarithmic mapping"
             );
         }
-        self.scale = scale;
+        self.mapping = mapping;
         self.update_thumb_pos();
         self
+    }
+
+    /// Deprecated: use [`mapping`](Self::mapping) with [`ValueMapping`].
+    #[deprecated(note = "use `mapping` with `ValueMapping`")]
+    #[allow(deprecated)]
+    pub fn scale(self, scale: SliderScale) -> Self {
+        self.mapping(scale)
     }
 
     /// Set the default value of the slider, default: 0.0
@@ -314,25 +334,42 @@ impl SliderState {
     }
 
     /// Converts a value between 0.0 and 1.0 to a value between the minimum and maximum value,
-    /// depending on the chosen scale.
+    /// depending on the chosen mapping.
     fn percentage_to_value(&self, percentage: f32) -> f32 {
-        match self.scale {
-            SliderScale::Linear => self.min + (self.max - self.min) * percentage,
-            SliderScale::Logarithmic => {
+        match &self.mapping {
+            ValueMapping::Linear => self.min + (self.max - self.min) * percentage,
+            ValueMapping::Logarithmic => {
                 // when percentage is 0, this simplifies to (max/min)^0 * min = 1 * min = min
                 // when percentage is 1, this simplifies to (max/min)^1 * min = (max*min)/min = max
                 // we clamp just to make sure we don't have issue with floating point precision
                 let base = self.max / self.min;
                 (base.powf(percentage) * self.min).clamp(self.min, self.max)
             }
+            ValueMapping::Custom {
+                from_normalized, ..
+            } => {
+                let percentage = if percentage.is_finite() {
+                    percentage.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                let value = from_normalized(percentage);
+                if value.is_finite() {
+                    // Not `clamp`: while a builder is between its `min` and `max`,
+                    // `min` can stand above `max`.
+                    value.min(self.max).max(self.min)
+                } else {
+                    self.min
+                }
+            }
         }
     }
 
     /// Converts a value between the minimum and maximum value to a value between 0.0 and 1.0,
-    /// depending on the chosen scale.
+    /// depending on the chosen mapping.
     fn value_to_percentage(&self, value: f32) -> f32 {
-        match self.scale {
-            SliderScale::Linear => {
+        match &self.mapping {
+            ValueMapping::Linear => {
                 let range = self.max - self.min;
                 if range <= 0.0 {
                     0.0
@@ -340,9 +377,24 @@ impl SliderState {
                     (value - self.min) / range
                 }
             }
-            SliderScale::Logarithmic => {
+            ValueMapping::Logarithmic => {
                 let base = self.max / self.min;
                 (value / self.min).log(base).clamp(0.0, 1.0)
+            }
+            ValueMapping::Custom { to_normalized, .. } => {
+                // Not `clamp`: while a builder is between its `min` and `max`,
+                // `min` can stand above `max`.
+                let value = if value.is_finite() {
+                    value.min(self.max).max(self.min)
+                } else {
+                    self.min
+                };
+                let percentage = to_normalized(value);
+                if percentage.is_finite() {
+                    percentage.clamp(0.0, 1.0)
+                } else {
+                    0.0
+                }
             }
         }
     }
@@ -378,11 +430,7 @@ impl SliderState {
         let bounds = self.bounds;
         let step = self.step;
 
-        let inner_pos = if axis.is_horizontal() {
-            position.x - bounds.left()
-        } else {
-            bounds.bottom() - position.y
-        };
+        let inner_pos = self.offset_along(axis, position, cx);
         let total_size = bounds.size.along(axis);
         let percentage = inner_pos.clamp(px(0.), total_size) / total_size;
 
@@ -406,10 +454,11 @@ impl SliderState {
         cx.notify();
     }
 
-    /// Moves the end thumb or, with `start`, a range's start thumb by `delta`, as an
-    /// assistive technology's Increment and Decrement do, and emits
-    /// [`SliderEvent::Change`] if it moved. The thumb lands on the step grid counted from
-    /// `min` and stops at the other thumb and at the slider's ends.
+    /// Moves the end thumb or, with `start`, a range's start thumb by `delta`, as a key and
+    /// an assistive technology's Increment and Decrement do, and emits
+    /// [`SliderEvent::Change`] then [`SliderEvent::Release`] if it moved. The thumb lands
+    /// on the step grid counted from `min` and stops at the other thumb and at the
+    /// slider's ends.
     #[doc(hidden)]
     pub fn step_thumb(
         &mut self,
@@ -423,23 +472,65 @@ impl SliderState {
             return;
         }
         let value = step_thumb(self.value, start, delta, self.min, self.max, self.step);
+        self.commit_thumb_value(value, window, cx);
+    }
+
+    fn handle_accessibility_set_value(
+        &mut self,
+        data: Option<&ActionData>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Some(ActionData::NumericValue(target)) = data else {
+            return;
+        };
+        if !target.is_finite() || !steppable(self.value, self.min, self.max) {
+            return;
+        }
+        let value = thumb_value_at(
+            self.value,
+            false,
+            *target as f32,
+            self.min,
+            self.max,
+            self.step,
+        );
+        self.commit_thumb_value(value, window, cx);
+    }
+
+    fn commit_thumb_value(
+        &mut self,
+        value: SliderValue,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
         if value != self.value {
             self.set_value(value, window, cx);
             cx.emit(SliderEvent::Change(value));
+            // A keyboard or accessibility adjustment is a complete gesture.
+            cx.emit(SliderEvent::Release(value));
         }
     }
 
     /// Whether `position` is closer to the range start thumb than to the end thumb.
-    fn is_nearer_start(&self, axis: Axis, position: Point<Pixels>) -> bool {
+    fn is_nearer_start(&self, axis: Axis, position: Point<Pixels>, cx: &App) -> bool {
         let size = self.bounds.size.along(axis);
-        let along = if axis.is_horizontal() {
-            position.x - self.bounds.left()
-        } else {
-            self.bounds.bottom() - position.y
-        };
+        let along = self.offset_along(axis, position, cx);
         let center =
             ((self.percentage.end - self.percentage.start) / 2. + self.percentage.start) * size;
         along < center
+    }
+
+    /// How far `position` is from the minimum end: the start edge of a
+    /// horizontal slider (the right in RTL) or the bottom of a vertical one.
+    fn offset_along(&self, axis: Axis, position: Point<Pixels>, cx: &App) -> Pixels {
+        if axis.is_vertical() {
+            self.bounds.bottom() - position.y
+        } else if LayoutDirection::global(cx).is_rtl() {
+            self.bounds.right() - position.x
+        } else {
+            position.x - self.bounds.left()
+        }
     }
 
     /// Emit [`SliderEvent::Release`] if the user was actively interacting
@@ -451,6 +542,34 @@ impl SliderState {
         }
         self.dragging = false;
         cx.emit(SliderEvent::Release(self.value));
+    }
+}
+
+/// Steps Page Up and Page Down move the thumb.
+const PAGE_STEPS: f32 = 10.;
+
+/// How far a key moves the thumb: an arrow `step`, Page Up and Page Down ten of them, Home
+/// and End the whole `range`. `None` for any other key and for a key held with a modifier.
+fn key_delta(keystroke: &Keystroke, axis: Axis, rtl: bool, step: f32, range: f32) -> Option<f32> {
+    if keystroke.modifiers.modified() {
+        return None;
+    }
+    // A horizontal slider grows to the left in a right-to-left layout.
+    let toward_end = if axis.is_horizontal() && rtl {
+        -step
+    } else {
+        step
+    };
+    match keystroke.key.as_str() {
+        "right" => Some(toward_end),
+        "left" => Some(-toward_end),
+        "up" => Some(step),
+        "down" => Some(-step),
+        "pageup" => Some(step * PAGE_STEPS),
+        "pagedown" => Some(-step * PAGE_STEPS),
+        "home" => Some(-range),
+        "end" => Some(range),
+        _ => None,
     }
 }
 
@@ -491,17 +610,24 @@ fn step_thumb(
     if !steppable(value, min, max) {
         return value;
     }
-    let mut value = value;
-    let moves_start = start && value.is_range();
-    let current = if moves_start {
+    let current = if start && value.is_range() {
         value.start()
     } else {
         value.end()
     };
-    let next = snap_to_step(current + delta, min, max, step)
-        .min(max)
-        .max(min);
-    if moves_start {
+    thumb_value_at(value, start, current + delta, min, max, step)
+}
+
+fn thumb_value_at(
+    mut value: SliderValue,
+    start: bool,
+    target: f32,
+    min: f32,
+    max: f32,
+    step: f32,
+) -> SliderValue {
+    let next = snap_to_step(target, min, max, step).min(max).max(min);
+    if start && value.is_range() {
         value.set_start(next);
     } else {
         value.set_end(next);
@@ -581,7 +707,9 @@ impl Slider {
     }
 
     /// Makes the slider's accessibility node itself focusable with `focus`,
-    /// so keyboard focus and assistive technology land on the slider.
+    /// so keyboard focus and assistive technology land on the slider. While
+    /// it has focus, the arrow keys move the end thumb a step, Page Up and
+    /// Page Down ten steps, and Home and End to the slider's ends.
     pub fn track_focus(mut self, focus: &FocusHandle) -> Self {
         self.focus = Some(focus.clone());
         self
@@ -640,6 +768,31 @@ impl RenderOnce for Slider {
                     move |_, window, cx| {
                         state.update(cx, |state, cx| {
                             state.step_thumb(false, -state.accessibility_step(), window, cx);
+                        });
+                    }
+                })
+                .on_a11y_action(AccessibleAction::SetValue, {
+                    let state = slider_state.clone();
+                    move |data, window, cx| {
+                        state.update(cx, |state, cx| {
+                            state.handle_accessibility_set_value(data, window, cx);
+                        });
+                    }
+                })
+                // Keys reach the slider only while its `track_focus` handle has focus.
+                .on_key_down({
+                    let state = slider_state.clone();
+                    move |event: &KeyDownEvent, window, cx| {
+                        let rtl = LayoutDirection::global(cx).is_rtl();
+                        state.update(cx, |state, cx| {
+                            let step = state.accessibility_step();
+                            let range = state.max - state.min;
+                            let Some(delta) = key_delta(&event.keystroke, axis, rtl, step, range)
+                            else {
+                                return;
+                            };
+                            state.step_thumb(false, delta, window, cx);
+                            cx.stop_propagation();
                         });
                     }
                 })
@@ -712,7 +865,6 @@ impl RenderOnce for SliderTrack {
         let entity_id = self.state.entity_id();
         let state = self.state.read(cx);
         let is_range = state.value().is_range();
-        let percentage = state.percentage();
         // Touch: GPUI routes a finger drag to `TouchDragEvent` (claimed with
         // `prevent_default`) or to scrolling; `on_drag` below is mouse-only. Claim
         // drags that start on the track, as the scrollbar thumb does.
@@ -739,8 +891,8 @@ impl RenderOnce for SliderTrack {
                                     return;
                                 }
                                 window.prevent_default();
-                                let is_start =
-                                    is_range && state.is_nearer_start(axis, event.start_position);
+                                let is_start = is_range
+                                    && state.is_nearer_start(axis, event.start_position, cx);
                                 state.touch_drag = Some(TouchDrag {
                                     start_position: event.start_position,
                                     is_start,
@@ -786,20 +938,8 @@ impl RenderOnce for SliderTrack {
                     window.listener_for(
                         &self.state,
                         move |state, event: &MouseDownEvent, window, cx| {
-                            let is_start = if is_range {
-                                let size = state.bounds().size.along(axis);
-                                let position = if axis.is_horizontal() {
-                                    event.position.x - state.bounds().left()
-                                } else {
-                                    state.bounds().bottom() - event.position.y
-                                };
-                                let center = ((percentage.end - percentage.start) / 2.
-                                    + percentage.start)
-                                    * size;
-                                position < center
-                            } else {
-                                false
-                            };
+                            let is_start =
+                                is_range && state.is_nearer_start(axis, event.position, cx);
                             state.update_value_by_position(
                                 axis,
                                 event.position,
@@ -1030,6 +1170,7 @@ mod tests {
     }
 
     #[test]
+    #[allow(deprecated)]
     fn legacy_logarithmic_state_keeps_mapping() {
         let state = SliderState::new()
             .min(1.)
@@ -1038,6 +1179,85 @@ mod tests {
             .default_value(10.);
         let percentage = state.percentage().end;
         assert!((percentage - (1. / 3.)).abs() < 0.0001);
+    }
+
+    #[test]
+    #[allow(deprecated)]
+    fn scale_and_mapping_set_the_same_value_mapping() {
+        let by_scale = SliderState::new()
+            .min(1.)
+            .max(1000.)
+            .scale(SliderScale::Logarithmic)
+            .default_value(10.);
+        let by_mapping = SliderState::new()
+            .min(1.)
+            .max(1000.)
+            .mapping(ValueMapping::Logarithmic)
+            .default_value(10.);
+
+        assert_eq!(by_scale.percentage(), by_mapping.percentage());
+        assert!((by_mapping.percentage().end - (1. / 3.)).abs() < 0.0001);
+    }
+
+    #[test]
+    fn custom_mapping_round_trips_a_value_and_its_position() {
+        let state = SliderState::new()
+            .min(0.)
+            .max(100.)
+            .mapping(ValueMapping::custom(
+                |value| (value / 100.).sqrt(),
+                |percentage| percentage * percentage * 100.,
+            ))
+            .default_value(25.);
+
+        assert!((state.percentage().end - 0.5).abs() < 0.0001);
+        assert!((state.percentage_to_value(0.5) - 25.).abs() < 0.0001);
+    }
+
+    #[test]
+    fn custom_mapping_clamps_its_inputs_and_outputs() {
+        let state = SliderState::new()
+            .min(0.)
+            .max(10.)
+            .mapping(ValueMapping::custom(|_| 2., |_| 1000.))
+            .default_value(5.);
+
+        assert_eq!(state.percentage().end, 1.);
+        assert_eq!(state.percentage_to_value(0.5), 10.);
+    }
+
+    #[test]
+    fn custom_mapping_falls_back_from_non_finite_results() {
+        let state = SliderState::new()
+            .min(2.)
+            .max(8.)
+            .mapping(ValueMapping::custom(|_| f32::NAN, |_| f32::INFINITY))
+            .default_value(5.);
+
+        assert_eq!(state.percentage().end, 0.);
+        assert_eq!(state.percentage_to_value(0.5), 2.);
+    }
+
+    #[test]
+    fn custom_mapping_tolerates_builder_bounds_in_any_order() {
+        // The builder can stand between its `min` and `max`; the custom path
+        // must not call `f32::clamp`, which panics on an inverted range.
+        let state = SliderState::new()
+            .max(0.)
+            .min(10.)
+            .mapping(ValueMapping::custom(
+                |value| value / 10.,
+                |percentage| percentage * 10.,
+            ))
+            .default_value(5.);
+
+        assert!(state.percentage().end.is_finite());
+    }
+
+    #[test]
+    #[should_panic(expected = "`min` must be greater than 0")]
+    fn logarithmic_mapping_validation_is_preserved() {
+        let _ = SliderState::new().mapping(ValueMapping::Logarithmic);
     }
 
     #[gpui::test]
@@ -1098,6 +1318,95 @@ mod tests {
                 .expect("a slider node");
             assert_eq!(slider.focused(), Some(true));
         });
+    }
+
+    #[test]
+    fn keys_map_to_steps() {
+        let key = |key: &'static str, axis, rtl| {
+            key_delta(&Keystroke::parse(key).unwrap(), axis, rtl, 5., 100.)
+        };
+        for axis in [Axis::Horizontal, Axis::Vertical] {
+            assert_eq!(key("right", axis, false), Some(5.));
+            assert_eq!(key("left", axis, false), Some(-5.));
+            assert_eq!(key("up", axis, false), Some(5.));
+            assert_eq!(key("down", axis, false), Some(-5.));
+            assert_eq!(key("pageup", axis, false), Some(50.));
+            assert_eq!(key("pagedown", axis, false), Some(-50.));
+            assert_eq!(key("home", axis, false), Some(-100.));
+            assert_eq!(key("end", axis, false), Some(100.));
+            assert_eq!(key("a", axis, false), None);
+            assert_eq!(key("ctrl-right", axis, false), None);
+            assert_eq!(key("shift-home", axis, false), None);
+        }
+        // Right to left turns only a horizontal slider's left and right.
+        assert_eq!(key("right", Axis::Horizontal, true), Some(-5.));
+        assert_eq!(key("left", Axis::Horizontal, true), Some(5.));
+        assert_eq!(key("up", Axis::Horizontal, true), Some(5.));
+        assert_eq!(key("right", Axis::Vertical, true), Some(5.));
+    }
+
+    #[gpui::test]
+    fn a_focused_slider_steps_on_keys_and_reports_each_step(cx: &mut gpui::TestAppContext) {
+        struct Focusable {
+            state: Entity<SliderState>,
+            focus: FocusHandle,
+            disabled: bool,
+        }
+
+        impl Render for Focusable {
+            fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+                Slider::new(&self.state)
+                    .track_focus(&self.focus)
+                    .disabled(self.disabled)
+            }
+        }
+
+        let (view, cx) = cx.add_window_view(|_, cx| Focusable {
+            state: cx.new(|_| SliderState::new().step(5.).default_value(50.)),
+            focus: cx.focus_handle(),
+            disabled: false,
+        });
+        let state = view.read_with(cx, |view, _| view.state.clone());
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|window, cx| {
+            let events = events.clone();
+            cx.subscribe(&state, move |_, event: &SliderEvent, _| {
+                events.borrow_mut().push(match event {
+                    SliderEvent::Change(value) => ("change", value.end()),
+                    SliderEvent::Release(value) => ("release", value.end()),
+                });
+            })
+            .detach();
+            view.read(cx).focus.clone().focus(window, cx);
+            window.draw(cx).clear(cx);
+        });
+
+        for (key, value) in [
+            ("right", 55.),
+            ("left", 50.),
+            ("up", 55.),
+            ("down", 50.),
+            ("pageup", 100.),
+            ("pagedown", 50.),
+            ("home", 0.),
+            ("end", 100.),
+        ] {
+            cx.simulate_keystrokes(key);
+            assert_eq!(
+                std::mem::take(&mut *events.borrow_mut()),
+                [("change", value), ("release", value)],
+                "{key}"
+            );
+        }
+        // At its end, with a modifier, or disabled, a key reports nothing.
+        cx.simulate_keystrokes("end ctrl-left");
+        view.update(cx, |view, cx| {
+            view.disabled = true;
+            cx.notify();
+        });
+        cx.simulate_keystrokes("home");
+        assert!(events.borrow().is_empty());
+        assert_eq!(state.read_with(cx, |state, _| state.value().end()), 100.);
     }
 
     #[test]
@@ -1239,6 +1548,27 @@ mod tests {
     }
 
     #[gpui::test]
+    fn a_right_to_left_slider_grows_from_the_right(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = sized(SliderState::new().step(25.), cx);
+        cx.update(|_, cx| crate::LayoutDirection::Rtl.set_global(cx));
+        // 30px from the left is 70px from the start edge on the right.
+        drag(&state, 30., false, cx);
+        assert_eq!(
+            state.read_with(cx, |state, _| state.value()),
+            SliderValue::Single(75.)
+        );
+
+        state.update_in(cx, |state, window, cx| {
+            state.set_value((25., 75.), window, cx);
+        });
+        // The start thumb now sits on the right: a pointer near it moves it.
+        let nearer_start = state.read_with(cx, |state, cx| {
+            state.is_nearer_start(Axis::Horizontal, gpui::point(px(80.), px(0.)), cx)
+        });
+        assert!(nearer_start);
+    }
+
+    #[gpui::test]
     fn a_dropped_thumb_stands_at_its_value(cx: &mut gpui::TestAppContext) {
         let (state, cx) = sized(SliderState::new().step(25.), cx);
         drag(&state, 30., false, cx);
@@ -1272,14 +1602,16 @@ mod tests {
     }
 
     #[gpui::test]
-    fn an_accessibility_step_reports_a_change(cx: &mut gpui::TestAppContext) {
+    fn an_accessibility_step_reports_a_change_then_a_release(cx: &mut gpui::TestAppContext) {
         let (state, cx) = sized(SliderState::new().default_value(99.), cx);
-        let changes = std::rc::Rc::new(std::cell::Cell::new(0));
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
         cx.update(|_, cx| {
-            let changes = changes.clone();
+            let events = events.clone();
             cx.subscribe(&state, move |_, event: &SliderEvent, _| {
-                assert!(matches!(event, SliderEvent::Change(_)));
-                changes.set(changes.get() + 1);
+                events.borrow_mut().push(match event {
+                    SliderEvent::Change(value) => ("change", value.end()),
+                    SliderEvent::Release(value) => ("release", value.end()),
+                });
             })
             .detach();
         });
@@ -1289,13 +1621,51 @@ mod tests {
             })
         };
         step(1., cx);
-        assert_eq!(changes.get(), 1);
+        assert_eq!(&*events.borrow(), &[("change", 100.), ("release", 100.)]);
         assert_eq!(state.read_with(cx, |state, _| state.value().end()), 100.);
         // At its end the step changes nothing and reports nothing.
         step(1., cx);
-        assert_eq!(changes.get(), 1);
+        assert_eq!(events.borrow().len(), 2);
         step(-1., cx);
-        assert_eq!(changes.get(), 2);
+        assert_eq!(events.borrow()[2..], [("change", 99.), ("release", 99.)]);
+    }
+
+    #[gpui::test]
+    fn accessibility_set_value_moves_the_reported_thumb(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = sized(SliderState::new().step(5.).default_value((20., 60.)), cx);
+        let events = std::rc::Rc::new(std::cell::RefCell::new(Vec::new()));
+        cx.update(|_, cx| {
+            let events = events.clone();
+            cx.subscribe(&state, move |_, event: &SliderEvent, _| {
+                events.borrow_mut().push(match event {
+                    SliderEvent::Change(value) => ("change", *value),
+                    SliderEvent::Release(value) => ("release", *value),
+                });
+            })
+            .detach();
+        });
+        let set = |target, cx: &mut gpui::VisualTestContext| {
+            state.update_in(cx, |state, window, cx| {
+                state.handle_accessibility_set_value(
+                    Some(&ActionData::NumericValue(target)),
+                    window,
+                    cx,
+                );
+            });
+        };
+        set(72., cx);
+        set(72., cx);
+        set(f64::NAN, cx);
+        set(10., cx);
+        assert_eq!(
+            &*events.borrow(),
+            &[
+                ("change", SliderValue::Range(20., 70.)),
+                ("release", SliderValue::Range(20., 70.)),
+                ("change", SliderValue::Range(20., 20.)),
+                ("release", SliderValue::Range(20., 20.)),
+            ]
+        );
     }
 
     #[gpui::test]
@@ -1382,6 +1752,7 @@ mod tests {
 
     #[test]
     #[should_panic(expected = "`min` must be greater than 0")]
+    #[allow(deprecated)]
     fn legacy_logarithmic_validation_is_preserved() {
         let _ = SliderState::new().scale(SliderScale::Logarithmic);
     }

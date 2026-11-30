@@ -1,5 +1,5 @@
 use gpui::{
-    AnyElement, App, Bounds, ClickEvent, Element, ElementId, Entity, GlobalElementId,
+    AnyElement, AnyView, App, Bounds, ClickEvent, Element, ElementId, Entity, GlobalElementId,
     HighlightStyle, InspectorElementId, IntoElement, LayoutId, Pixels, Refineable as _, RenderOnce,
     SharedString, StyleRefinement, Styled, Window,
 };
@@ -185,6 +185,27 @@ impl TextView {
         self.inner = self.inner.on_link_click(f);
         self
     }
+    /// Replaces each link before it is drawn; `None` draws it as plain text.
+    /// See [`gpui_base::text::TextView::link`].
+    pub fn link<F>(mut self, f: F) -> Self
+    where
+        F: Fn(&gpui_base::text::Link, &App) -> Option<gpui_base::text::Link>
+            + Send
+            + Sync
+            + 'static,
+    {
+        self.inner = self.inner.link(f);
+        self
+    }
+    /// Shows an application-supplied tooltip beside the pointer over a link.
+    /// The tooltip is cached until a different destination is shown.
+    pub fn link_tooltip<F>(mut self, builder: F) -> Self
+    where
+        F: Fn(&SharedString, &mut Window, &mut App) -> AnyView + Send + Sync + 'static,
+    {
+        self.inner = self.inner.link_tooltip(builder);
+        self
+    }
     /// Makes Markdown task list checkboxes clickable, reporting the clicked
     /// item's new checked state and where it and its marker are in the source.
     pub fn on_task_toggle<F>(mut self, f: F) -> Self
@@ -244,14 +265,6 @@ impl TextView {
         P: TextViewPlugin,
     {
         plugin.setup(self)
-    }
-}
-
-impl IntoElement for TextView {
-    type Element = Self;
-
-    fn into_element(self) -> Self::Element {
-        self
     }
 }
 

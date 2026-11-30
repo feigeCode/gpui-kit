@@ -49,6 +49,16 @@ let editor = cx.new(|cx| {
 Editor::new(&editor)
 ```
 
+## 文字起点几何
+
+`EditorState::text_origin_offset(&self) -> Option<Pixels>` 读取从内容区域左边缘到未滚动、
+左对齐源码文字的水平偏移。它包含间距及可见的行号、折叠控件和装饰槽，不包含输入框
+内边距、滚动或文字对齐偏移。静态源码视图与编辑器对齐时，需另加输入框内边距。
+
+该值来自最近一次布局，首次布局前返回 `None`。对齐替代视图前需先布局编辑器，修改
+gutter 设置或字体后需重新渲染；不要为尚未布局的编辑器代入固定默认值。需要包含滚动
+和文字对齐的实际屏幕坐标时，使用 `range_to_bounds` 读取可见文字范围。
+
 ## 空白字符与装饰
 
 通过 `show_whitespaces(true)` 显示空白字符，通过 `create_decorations_collection` 创建随文本编辑自动跟踪范围的装饰集合。保留句柄用于更新或清空条目；丢弃句柄不会移除装饰。
@@ -63,6 +73,22 @@ Editor::new(&editor)
 使用 `create_overview_ruler_decorations_collection` 在垂直滚动条轨道上标记整行。
 Monaco 将这条轨道称为概览标尺。这两个集合会保留表示行边界的空范围。
 参见[行号槽与概览标尺装饰](../../component/editor.md#行号槽与概览标尺装饰)。
+
+`create_line_decorations_collection` 挂载一个 `LineDecorationProvider`，编辑器每一帧都会向它
+询问整行背景和行号槽图标。两者都由 Base 直接绘制：行号槽图标是给定路径的 SVG 资源，以给定颜色绘制在
+按行高确定尺寸的正方形中。`has_gutter_icons` 返回 `true` 的 provider 会在显示行号时获得行号槽中的图标列
+`GutterColumn::Icons`。参见[行装饰](../../component/editor.md#行装饰)。
+
+`set_spacer_provider` 挂载一个 `SpacerProvider`，每当行发生移动时，编辑器都会向它询问需要放在各行上方或下方的空白行。
+这些行由 Base 负责布局，并绘制其可选的背景色。参见[填充行](../../component/editor.md#填充行)。
+
+## 显示映射
+
+`EditorState::display_map()` 返回只读的 `&DisplayMap`，供应用查询整个已准备缓冲区的坐标映射。
+编辑器负责更新；使用 `DisplayMap::version()` 判断编辑、重新换行或折叠变化后是否需要重新查询。
+从 `gpui_kit::base::input` 导入 `DisplayMap`、`BufferPoint` 和 `DisplayPoint`。
+查询示例、布局时机，以及文本映射与包含内联补全额外行的实际绘制坐标之间的区别，参见
+[Editor](../../component/editor.md#行装饰)。
 
 ## 高亮与语言功能
 

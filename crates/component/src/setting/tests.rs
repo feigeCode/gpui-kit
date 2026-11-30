@@ -2,11 +2,11 @@ use super::*;
 use crate::{
     Root,
     group_box::GroupBoxVariant,
-    setting::{SettingGroup, SettingItem},
+    setting::{SettingGroup, SettingItem, SettingSection},
 };
 use gpui::{
-    Context, Focusable as _, KeyBinding, Render, ScrollDelta, ScrollEvent, TestAppContext,
-    VisualTestContext, actions, point, size,
+    Context, KeyBinding, Render, ScrollDelta, ScrollEvent, TestAppContext, VisualTestContext,
+    actions, point, size,
 };
 
 actions!(settings_test, [Dismiss]);
@@ -34,10 +34,7 @@ impl Render for SettingsHost {
                     group_ix: None,
                 });
             match self.owns_state.then(|| self.state.clone()).flatten() {
-                Some(state) => settings
-                    .with_state(state)
-                    .render(window, cx)
-                    .into_any_element(),
+                Some(state) => settings.state(&state).render(window, cx).into_any_element(),
                 None => {
                     let settings = settings.render(window, cx).into_any_element();
                     self.state =
@@ -71,7 +68,7 @@ fn item_with_height(keyword: &'static str, height: f32) -> SettingItem {
         div()
             .h(px(height))
             .child("Setting")
-            .debug_selector(move || selector.clone())
+            .debug_selector(move || selector)
     })
     .keywords([keyword])
 }
@@ -108,13 +105,13 @@ fn open_settings(
     let (_, cx) = cx.add_window_view(|window, cx| {
         let state = owns_state.then(|| {
             cx.new(|cx| {
-                SettingsState::new(
-                    window,
-                    cx,
+                SettingsState::with_selected_index(
                     SelectIndex {
                         page_ix: 1,
                         group_ix: None,
                     },
+                    window,
+                    cx,
                 )
             })
         });
@@ -205,6 +202,44 @@ fn search_preserves_the_page_and_clicks_use_original_indices(cx: &mut TestAppCon
     search(&host, "", cx);
     assert_eq!(selection(&host, cx), (1, None));
     assert!(cx.debug_bounds("settings-no-results").is_none());
+}
+
+#[gpui::test]
+fn the_shown_pages_title_folds_and_unfolds_its_groups(cx: &mut TestAppContext) {
+    // Row centers: General 68, Appearance 104, then its Colors 136 and Fonts
+    // 168 and Editor 204, or Editor 140 while Appearance is folded.
+    let (host, cx) = setup(cx);
+    assert_eq!(selection(&host, cx), (1, None));
+
+    // Appearance is on display, so its title folds it: Editor moves up.
+    click_nav(104., cx);
+    assert_eq!(selection(&host, cx), (1, None));
+    click_nav(140., cx);
+    assert_eq!(selection(&host, cx), (2, None));
+
+    // Going to a folded page opens it.
+    click_nav(104., cx);
+    assert_eq!(selection(&host, cx), (1, None));
+    click_nav(136., cx);
+    assert_eq!(selection(&host, cx), (1, Some(1)));
+
+    // Going to an open page keeps it open.
+    click_nav(204., cx);
+    assert_eq!(selection(&host, cx), (2, None));
+    click_nav(104., cx);
+    assert_eq!(selection(&host, cx), (1, None));
+    click_nav(168., cx);
+    assert_eq!(selection(&host, cx), (1, Some(2)));
+
+    // With one of its groups selected, the title folds and unfolds it too.
+    click_nav(104., cx);
+    click_nav(140., cx);
+    assert_eq!(selection(&host, cx), (2, None));
+    click_nav(104., cx);
+    click_nav(104., cx);
+    click_nav(104., cx);
+    click_nav(136., cx);
+    assert_eq!(selection(&host, cx), (1, Some(1)));
 }
 
 #[gpui::test]
@@ -520,9 +555,7 @@ fn selecting_a_group_from_another_page_scrolls_to_it(cx: &mut TestAppContext) {
         cx.update(|_, cx| {
             let state = host.read(cx).state.clone().unwrap();
             state.update(cx, |state, cx| {
-                state.selected_index = SelectIndex { page_ix, group_ix };
-                state.deferred_scroll_group_ix = group_ix;
-                cx.notify();
+                state.set_selected_index(SelectIndex { page_ix, group_ix }, cx)
             });
         });
         draw(cx);
@@ -627,4 +660,121 @@ fn an_app_owned_state_survives_a_remount(cx: &mut TestAppContext) {
         (after.top() - before.top()).abs() < px(1.),
         "the remounted page must come back where it was left: {after:?} != {before:?}"
     );
+}
+
+/// Settings driven by a state the host owns, as an application would.
+struct StateHost {
+    pages: Vec<SettingPage>,
+    state: Entity<SettingsState>,
+}
+
+impl Render for StateHost {
+    fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+        div().size_full().child(
+            Settings::new("state-test")
+                .state(&self.state)
+                .pages(self.pages.clone()),
+        )
+    }
+}
+
+#[gpui::test]
+fn an_application_state_selects_searches_and_reads_the_page(cx: &mut TestAppContext) {
+    cx.update(|cx| {
+        crate::init(cx);
+        crate::Theme::global_mut(cx).font_size = px(16.);
+    });
+    let pages = vec![
+        SettingPage::new("General").group(SettingGroup::new().item(item("language"))),
+        SettingPage::new("Appearance").groups([
+            SettingGroup::new().item(item_with_height("unrelated", 900.)),
+            SettingGroup::new().title("Fonts").item(item("theme font")),
+        ]),
+        SettingPage::new("Editor").group(SettingGroup::new().item(item("theme editor"))),
+    ];
+    let mut state = None;
+    let (_, cx) = cx.add_window_view(|window, cx| {
+        let settings = cx.new(|cx| SettingsState::new(window, cx));
+        state = Some(settings.clone());
+        let view = cx.new(|_| StateHost {
+            pages,
+            state: settings,
+        });
+        Root::new(view, window, cx)
+    });
+    let state = state.unwrap();
+    cx.simulate_resize(size(px(1000.), px(700.)));
+    draw(cx);
+    let selected = |cx: &mut VisualTestContext| cx.update(|_, cx| state.read(cx).selected_index());
+    assert_eq!(selected(cx), SelectIndex::default());
+    assert!(cx.debug_bounds("setting-0-0-0").is_some());
+
+    // Open a page at a group below the fold, after the settings were shown.
+    cx.update(|_, cx| {
+        state.update(cx, |state, cx| {
+            state.set_selected_index(
+                SelectIndex {
+                    page_ix: 1,
+                    group_ix: Some(1),
+                },
+                cx,
+            )
+        })
+    });
+    draw(cx);
+    let fonts = cx.debug_bounds("setting-1-1-0").unwrap();
+    assert!(fonts.top() >= px(0.) && fonts.bottom() <= px(700.));
+
+    // A search from outside filters as typing would, and the page on display
+    // is read back from the state.
+    cx.update(|window, cx| state.update(cx, |state, cx| state.set_query("editor", window, cx)));
+    draw(cx);
+    assert!(cx.debug_bounds("setting-2-0-0").is_some());
+    assert_eq!(
+        selected(cx),
+        SelectIndex {
+            page_ix: 2,
+            group_ix: None,
+        }
+    );
+    let query = cx.update(|_, cx| state.read(cx).search_input.read(cx).value());
+    assert_eq!(query, "editor");
+
+    // Its focus handle is the search box's, to type in it at once.
+    cx.update(|window, cx| {
+        let handle = state.focus_handle(cx);
+        window.focus(&handle, cx);
+        let input = state.read(cx).search_input.read(cx).focus_handle(cx);
+        assert!(input.is_focused(window));
+    });
+}
+
+#[gpui::test]
+fn sections_head_the_pages_after_them_and_hide_without_results(cx: &mut TestAppContext) {
+    cx.update(crate::init);
+    let page = |keyword| SettingPage::new(keyword).group(SettingGroup::new().item(item(keyword)));
+    let settings = Settings::new("sections-test")
+        .page(page("general"))
+        .section(SettingSection::new("Editor").pages([page("font"), page("theme")]))
+        .section(SettingSection::new("Empty"))
+        .section(SettingSection::new("Network").page(page("proxy")))
+        .page(page("about"));
+    let sections = |query: &str, cx: &mut TestAppContext| {
+        cx.update(|cx| settings.sidebar_sections(&SettingsFilter::new(&settings.pages, query, cx)))
+    };
+
+    // Pages outside a section have no heading; an empty section is never
+    // shown.
+    assert_eq!(
+        sections("", cx),
+        vec![
+            (None, vec![0]),
+            (Some(0), vec![1, 2]),
+            (Some(2), vec![3]),
+            (None, vec![4])
+        ]
+    );
+    // A heading stays while one of its pages matches, by its original index.
+    assert_eq!(sections("theme", cx), vec![(Some(0), vec![2])]);
+    assert_eq!(sections("proxy", cx), vec![(Some(2), vec![3])]);
 }

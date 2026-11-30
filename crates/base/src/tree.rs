@@ -3,13 +3,14 @@ use gpui::StatefulInteractiveElement as _;
 use std::{cell::RefCell, ops::Range, rc::Rc};
 
 use gpui::{
-    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, InteractiveElement,
-    IntoElement, KeyBinding, MouseButton, ParentElement, Render, RenderOnce, SharedString,
-    StyleRefinement, Styled, UniformListScrollHandle, Window, div, prelude::FluentBuilder as _,
-    uniform_list,
+    AnyElement, App, Context, ElementId, Entity, EventEmitter, FocusHandle, Focusable,
+    InteractiveElement, IntoElement, KeyBinding, MouseButton, ParentElement, Render, RenderOnce,
+    SharedString, StyleRefinement, Styled, UniformListScrollHandle, Window, div,
+    prelude::FluentBuilder as _, uniform_list,
 };
 
 use crate::{
+    LayoutDirection,
     actions::{Confirm, SelectDown, SelectLeft, SelectRight, SelectUp},
     styled::StyledExt as _,
 };
@@ -199,6 +200,12 @@ pub struct TreeState {
 }
 
 impl EventEmitter<TreeEvent> for TreeState {}
+
+impl Focusable for TreeState {
+    fn focus_handle(&self, _: &App) -> FocusHandle {
+        self.focus_handle.clone()
+    }
+}
 
 impl TreeState {
     pub fn new(cx: &mut App) -> Self {
@@ -390,24 +397,24 @@ impl TreeState {
         }
     }
 
+    // The arrow toward the end edge expands and the one toward the start
+    // collapses: Right and Left in LTR, Left and Right in RTL.
     fn on_action_left(&mut self, _: &SelectLeft, _: &mut Window, cx: &mut Context<Self>) {
-        if let Some(ix) = self.selected_ix
-            && self
-                .entries
-                .get(ix)
-                .is_some_and(|entry| entry.is_folder() && entry.is_expanded())
-        {
-            self.toggle_expand(ix, cx);
-            cx.notify();
-        }
+        let expand = LayoutDirection::global(cx).is_rtl();
+        self.set_selected_expanded(expand, cx);
     }
 
     fn on_action_right(&mut self, _: &SelectRight, _: &mut Window, cx: &mut Context<Self>) {
+        let expand = !LayoutDirection::global(cx).is_rtl();
+        self.set_selected_expanded(expand, cx);
+    }
+
+    fn set_selected_expanded(&mut self, expanded: bool, cx: &mut Context<Self>) {
         if let Some(ix) = self.selected_ix
             && self
                 .entries
                 .get(ix)
-                .is_some_and(|entry| entry.is_folder() && !entry.is_expanded())
+                .is_some_and(|entry| entry.is_folder() && entry.is_expanded() != expanded)
         {
             self.toggle_expand(ix, cx);
             cx.notify();
@@ -600,7 +607,7 @@ mod tests {
     fn clones_share_state_and_ancestors_keep_nearest_first_order() {
         let leaf = TreeItem::new("leaf", "Leaf");
         let branch = TreeItem::new("branch", "Branch").child(leaf.clone());
-        let root = TreeItem::new("root", "Root").child(branch.clone());
+        let root = TreeItem::new("root", "Root").child(branch);
 
         leaf.clone().disabled(true).expanded(true);
         assert!(leaf.is_disabled());
@@ -686,6 +693,45 @@ mod tests {
         });
     }
 
+    #[gpui::test]
+    fn arrow_keys_expand_toward_the_end_edge(cx: &mut gpui::TestAppContext) {
+        let (state, cx) = cx.add_window_view(|_, cx| TreeState::new(cx));
+        for (direction, expand, collapse) in [
+            (LayoutDirection::Ltr, "right", "left"),
+            (LayoutDirection::Rtl, "left", "right"),
+        ] {
+            let press = |key: &str, cx: &mut VisualTestContext| {
+                cx.update(|window, cx| {
+                    state.update(cx, |s, cx| match key {
+                        "left" => s.on_action_left(&SelectLeft, window, cx),
+                        _ => s.on_action_right(&SelectRight, window, cx),
+                    })
+                });
+                state.read_with(cx, |s, _| s.entries.len() > 1)
+            };
+            cx.update(|_, cx| {
+                direction.set_global(cx);
+                state.update(cx, |s, cx| {
+                    s.set_items(
+                        vec![TreeItem::new("src", "src").child(TreeItem::new("lib.rs", "lib.rs"))],
+                        cx,
+                    );
+                    s.set_selected_index(Some(0), cx);
+                });
+            });
+            assert!(
+                !press(collapse, cx),
+                "{direction:?}: {collapse} keeps it collapsed"
+            );
+            assert!(press(expand, cx), "{direction:?}: {expand} expands");
+            assert!(
+                press(expand, cx),
+                "{direction:?}: {expand} keeps it expanded"
+            );
+            assert!(!press(collapse, cx), "{direction:?}: {collapse} collapses");
+        }
+    }
+
     struct TreeHarness {
         state: Entity<TreeState>,
         draggable: bool,
@@ -743,6 +789,16 @@ mod tests {
 
     fn folder() -> TreeItem {
         TreeItem::new("src", "src").child(TreeItem::new("src/lib.rs", "lib.rs"))
+    }
+
+    #[gpui::test]
+    fn the_focus_handle_tells_whether_the_tree_has_focus(cx: &mut TestAppContext) {
+        let (state, cx, entry) = open_tree(cx, vec![folder()], false);
+        let handle = state.read_with(cx, |state, cx| state.focus_handle(cx));
+        cx.update(|window, _| assert!(!handle.is_focused(window)));
+
+        cx.simulate_click(entry, Modifiers::default());
+        cx.update(|window, _| assert!(handle.is_focused(window)));
     }
 
     #[gpui::test]

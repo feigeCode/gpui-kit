@@ -252,17 +252,11 @@ mod retained_component_state_tests {
         let window = cx.add_window(|_, _| gpui::Empty);
         let mut context = VisualTestContext::from_window(*window, cx);
 
-        let (input_handle, input_entity, textarea_handle, textarea_entity) = context
-            .update(|window, cx| {
+        let (input_handle, input_entity, textarea_handle, textarea_entity) =
+            context.update(|window, cx| {
                 let mut entities = runtime.entities();
                 let input_handle = entities
-                    .create_input(
-                        Some("probe".into()),
-                        Some("topic".into()),
-                        None,
-                        window,
-                        cx,
-                    )
+                    .create_input(Some("probe".into()), Some("topic".into()), None, window, cx)
                     .unwrap();
                 let input_entity = entities.input(input_handle).unwrap();
                 let textarea_handle = entities
@@ -298,9 +292,7 @@ mod retained_component_state_tests {
         // different kind, and an unknown handle keeps the component-store
         // diagnostics verbatim.
         let wrong_kind = context
-            .update(|_, _| {
-                runtime.with_component_state::<usize, _>(input_handle, "State", |_| ())
-            })
+            .update(|_, _| runtime.with_component_state::<usize, _>(input_handle, "State", |_| ()))
             .unwrap_err();
         assert!(
             wrong_kind
@@ -309,9 +301,7 @@ mod retained_component_state_tests {
             "a base handle must not answer for another kind: {wrong_kind:#}"
         );
         let unknown = context
-            .update(|_, _| {
-                runtime.with_component_state::<usize, _>(u64::MAX - 1, "State", |_| ())
-            })
+            .update(|_, _| runtime.with_component_state::<usize, _>(u64::MAX - 1, "State", |_| ()))
             .unwrap_err();
         assert!(unknown.to_string().contains("has been released"));
 
@@ -1907,9 +1897,9 @@ impl ShellRuntime {
             entity
         }
         .ok_or_else(|| anyhow!("base entity store has no live `{kind}` for this handle"))?;
-        let value = boxed.downcast_ref::<T>().ok_or_else(|| {
-            anyhow!("adapter state type does not match base state kind `{kind}`")
-        })?;
+        let value = boxed
+            .downcast_ref::<T>()
+            .ok_or_else(|| anyhow!("adapter state type does not match base state kind `{kind}`"))?;
         Ok(body(value))
     }
 
@@ -1980,7 +1970,7 @@ impl ShellRuntime {
                 }
             });
             slot.insert(ComponentAppEffectGeneration {
-                application: application.clone(),
+                application,
                 view: view.downgrade(),
                 pending: HashMap::new(),
                 installed: HashMap::new(),
@@ -2602,7 +2592,7 @@ impl ShellRuntime {
             window,
             cx,
             ScopePhase::Event,
-            Some(view.clone()),
+            Some(view),
             policy,
             application,
         );
@@ -2667,7 +2657,7 @@ impl ShellRuntime {
                 owner: parent,
                 view_type: ViewType {
                     value: class,
-                    module_lease: provenance.module_lease.clone(),
+                    module_lease: provenance.module_lease,
                     application,
                 },
                 policy,
@@ -2923,7 +2913,7 @@ impl ShellRuntime {
                             ScopePhase::Event,
                             scope::current_view(),
                             provenance.policy.clone(),
-                            provenance.application.clone(),
+                            provenance.application,
                         );
                         dock_api::apply_edit(&runtime, dock, *edit, window, cx)
                     }
@@ -3529,7 +3519,7 @@ impl ShellRuntime {
                         roots.first().copied().unwrap_or_default(),
                         arena,
                         entry.application.clone(),
-                        entry.view.clone(),
+                        entry.view,
                     );
                     Some(crate::spec::ItemSpecs::recorded(snapshot, roots, keys))
                 }
@@ -8144,7 +8134,7 @@ impl ShellRuntime {
             host_modules::install(ctx)?;
             theme_api::install(ctx, &module)?;
             entity_api::install(ctx, &module, runtime.clone())?;
-            dock_api::install(ctx, &module, runtime.clone())?;
+            dock_api::install(ctx, &module, runtime)?;
             scheduler::install(ctx, &module)?;
             // Standard Runtime constructors and prototypes must exist before
             // the sandbox freezes built-ins, or they would remain mutable.
@@ -11059,7 +11049,7 @@ export default class Panel extends View { render() { return div(); } }
         let root = std::env::temp_dir().join("gpui-shell-module-lifecycle");
 
         let first = modules.register(root.clone());
-        let second = modules.register(root.clone());
+        let second = modules.register(root);
 
         assert_ne!(first.generation(), second.generation());
         assert_eq!(modules.registration_count(), 2);

@@ -140,8 +140,16 @@ gpui-kit = { version = "0.7", features = ["gpui-fast"] }
 
 Keep the same imports, initialization, and test macros; no application `[patch]`
 or crate alias is needed. The default backend remains the pinned upstream GPUI
-snapshot. Cargo features are additive, so upstream packages still compile when
-Fast is selected. See [Getting Started](https://gpui-kit.com/docs/getting-started)
+snapshot, selected by the default `gpui-pre` feature. To build on Fast alone and
+skip compiling upstream GPUI, turn default features off and list the ones you use:
+
+```toml
+[dependencies]
+gpui-kit = { version = "0.12", default-features = false, features = ["gpui-fast", "component", "assets", "x11"] }
+```
+
+Upstream GPUI still compiles if any crate in your graph enables `gpui-pre`, for
+example by depending on a Kit crate with default features. See [Getting Started](https://gpui-kit.com/docs/getting-started)
 for feature combinations and comparison commands.
 
 ### Basic Example
@@ -149,6 +157,7 @@ for feature combinations and comparison commands.
 ```rs
 use gpui_kit::component::button::*;
 use gpui_kit::component::*;
+use gpui_kit::component::label::Label;
 use gpui_kit::*;
 
 pub struct HelloWorld;
@@ -160,7 +169,7 @@ impl Render for HelloWorld {
             .size_full()
             .items_center()
             .justify_center()
-            .child("Hello, World!")
+            .child(Label::new("Hello, World!"))
             .child(
                 Button::new("ok")
                     .primary()
@@ -205,6 +214,17 @@ npx skills add longbridge/gpui-kit
 | ------------------------ | ----------------------------------------------------------------------------------------------------------------------------------- |
 | `gpui-kit`               | Setup, component catalog, usage patterns, GPUI mechanics (elements, entities, async, focus, actions, tests), and the Coding Guides. |
 | `gpui-kit-design-guides` | The Design Guides: layout, spacing, hierarchy, interaction states, overlays, and interface copy.                                    |
+
+### Claude Code plugin
+
+Claude Code users can install both skills as one plugin instead:
+
+```text
+/plugin marketplace add longbridge/gpui-kit
+/plugin install gpui-kit@gpui-kit
+```
+
+The skills are then available as `/gpui-kit:gpui-kit` and `/gpui-kit:gpui-kit-design-guides`. The plugin uses the `skills/` directory on `main`, so it tracks the latest GPUI Kit API; run `/plugin marketplace update gpui-kit` to update and `/plugin uninstall gpui-kit@gpui-kit` to remove it.
 
 ## Development
 
