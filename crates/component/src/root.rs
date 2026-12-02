@@ -176,6 +176,17 @@ impl WindowState {
         window: &Window,
         cx: &App,
     ) -> Option<impl IntoElement + use<>> {
+        // Nothing to show: do not mount the layer. `deferred` registers a draw
+        // entry even when its subtree is empty, so an always-mounted empty
+        // notification layer makes `Window::has_deferred_content()` true on
+        // every frame. Hosts use that flag to decide whether GPUI overlays must
+        // be raised above native child windows (e.g. Windows RDP composition,
+        // which cloaks the child), and a cloaked child loses hit testing while
+        // it keeps drawing and receiving keyboard focus.
+        if root.read(cx).notification.read(cx).notifications().is_empty() {
+            return None;
+        }
+
         let active_sheet_placement = root.read(cx).active_sheet.clone().map(|d| {
             crate::sheet::physical_placement(d.placement, gpui_base::LayoutDirection::global(cx))
         });
@@ -997,5 +1008,63 @@ mod tests {
         cx.update(|window, cx| window.draw(cx).clear(cx));
         let picked = picked.borrow().clone().expect("an element is picked");
         assert!(picked.contains("pick-target"), "picked {picked}");
+    }
+
+    struct IdleDemo;
+
+    impl Render for IdleDemo {
+        fn render(&mut self, _: &mut Window, _: &mut Context<Self>) -> impl IntoElement {
+            div().size_full()
+        }
+    }
+
+    /// An idle window must not mount the notification layer. `deferred`
+    /// registers a draw entry even when its subtree is empty, so a permanently
+    /// mounted empty layer makes `Window::has_deferred_content()` true forever
+    /// and hosts that cloak native child windows while overlays are up (Windows
+    /// native RDP composition) never uncloak, losing mouse input.
+    #[gpui::test]
+    fn idle_notification_layer_is_not_mounted(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| IdleDemo);
+            crate::Root::new(view, window, cx)
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, cx| {
+            assert!(
+                crate::WindowState::try_read(window, cx).is_some(),
+                "component window state registered"
+            );
+            assert!(
+                crate::render_notification_layer(window, cx).is_none(),
+                "idle window must not mount a deferred notification layer"
+            );
+        });
+    }
+
+    /// The layer still shows up once a notification exists, so the guard above
+    /// only skips empty layers.
+    #[gpui::test]
+    fn notification_layer_mounts_with_a_notification(cx: &mut TestAppContext) {
+        cx.update(crate::init);
+        let (_, cx) = cx.add_window_view(|window, cx| {
+            let view = cx.new(|_| IdleDemo);
+            crate::Root::new(view, window, cx)
+        });
+        cx.simulate_resize(size(px(800.), px(600.)));
+        cx.update(|window, cx| {
+            crate::Root::update(window, cx, |root, window, cx| {
+                root.push_notification(
+                    crate::notification::Notification::new().title("hello"),
+                    window,
+                    cx,
+                )
+            });
+            assert!(
+                crate::render_notification_layer(window, cx).is_some(),
+                "notification layer must mount while a notification is up"
+            );
+        });
     }
 }
